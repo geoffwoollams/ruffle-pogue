@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
 use std::time::{Duration, Instant};
 
@@ -35,6 +36,32 @@ const FIRST_ITEM: u32 = 100;
 static ENDING: AtomicBool = AtomicBool::new(false);
 static WAKE: AtomicU32 = AtomicU32::new(0);
 static WOKEN: AtomicBool = AtomicBool::new(false);
+
+type LibdecorDispatch = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+
+unsafe extern "C" {
+    /// SDL's own pointer to the function in libdecor, which draws the window's frame where the desktop doesn't. None without libdecor
+    static mut WAYLAND_libdecor_dispatch: Option<LibdecorDispatch>;
+}
+static LIBDECOR_DISPATCH: OnceLock<LibdecorDispatch> = OnceLock::new();
+
+/// SDL waits here for the window's first event without a time limit. When SDL's thread for the pointer has read that event
+/// already, libdecor handles it and then waits for another, which doesn't come. SDL looks again each time this returns.
+unsafe extern "C" fn dispatch_libdecor(context: *mut c_void, timeout: c_int) -> c_int {
+    let Some(dispatch) = LIBDECOR_DISPATCH.get() else { return -1 };
+    unsafe { dispatch(context, if timeout < 0 { 50 } else { timeout }) }
+}
+
+/// Once, after SDL has begun and before there is a window.
+unsafe fn limit_libdecor() {
+    unsafe {
+        if let Some(dispatch) = WAYLAND_libdecor_dispatch
+            && LIBDECOR_DISPATCH.set(dispatch).is_ok()
+        {
+            WAYLAND_libdecor_dispatch = Some(dispatch_libdecor);
+        }
+    }
+}
 
 extern "C" fn end(_: c_int) {
     ENDING.store(true, SeqCst);
@@ -993,6 +1020,7 @@ pub fn play(launch: Launch) -> Result<(), Problem> {
         if !SDL_Init(SDL_INIT_VIDEO) {
             return Err(no_window(&sdl_error()));
         }
+        limit_libdecor();
         WAKE.store(SDL_RegisterEvents(1), SeqCst);
 
         let mut wanted: overlay::Settings = std::mem::zeroed();

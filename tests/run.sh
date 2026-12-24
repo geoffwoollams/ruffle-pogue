@@ -33,7 +33,7 @@ play() {
     local name=$1 path=$2 status=$3 start=$SECONDS; shift 3
     local dir=$work/$name; mkdir -p "$dir"; sed "s#@#$dir/#g" > "$dir/script"
     env SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy HOME="$dir" RUFFLE_POGUE_DATA="${DATA:-$dir/data}" \
-        RUFFLE_POGUE_SCRIPT="$dir/script" timeout -k 5 $((60 * slower)) "$program" launch "$path" --windowed "$@" > "$dir/out" 2> "$dir/err"
+        RUFFLE_POGUE_SCRIPT="$dir/script" LATE_FILE="$dir/late" ${DESKTOP:-} timeout -k 5 $((60 * slower)) env ${PRELOAD:+LD_PRELOAD="$PRELOAD"} "$program" launch "$path" --windowed "$@" > "$dir/out" 2> "$dir/err"
     local got=$?
     [ $got = "$status" ] && ok || bad "$name: exit status $got, not $status: $(head -3 "$dir/err")"
     echo "$name: $((SECONDS - start)) s" >> "$work/times"
@@ -292,6 +292,13 @@ S
     play dcr-quits "$movies/quits.dcr" 0 <<< "3000 term"; unlogged dcr-quits "told to end"
     play dcr-cut "$movies/cut.dcr" 1 <<< "60 quit"; code dcr-cut damaged
 }
+late() { # the window's first event is read by another thread before libdecor, which draws the frame on some desktops, looks for it
+    command -v gamescope > /dev/null || { echo "(no gamescope for a Wayland desktop)"; return; }
+    cc -shared -fPIC tests/late.c -o "$work/late.so" -ldl || { bad "tests/late.c doesn't compile"; return; }
+    DESKTOP="tests/hidden-desktop.sh wayland" PRELOAD=$work/late.so play late "$game" 0 <<< "60 shot @1.png
+61 quit"; shows late 1 400000
+    [ -s "$work/late/late" ] && ok || bad "nothing was late"
+}
 within() {
     command -v xvfb-run > /dev/null || { echo "(no xvfb-run for a window in a window)"; return; }
     mkdir -m 700 "$work/part"
@@ -302,10 +309,10 @@ within() {
     passed=$((passed + ${right:-0})) failed=$((failed + ${wrong:-1}))
 }
 part 1 looks; part 2 plays; part 3 sizes; part 4 harms; part 5 fills; part 6 floods; part 7 wrongs; part 8 escapes; part 9 shockwave
-part 0 within
+part 0 within; part 10 late
 wait
 passed=0 failed=0
-for log in "$work"/[0-9].log; do cat "$log"; read -r good wrong < "${log%.log}.count" || wrong=1; passed=$((passed + good)) failed=$((failed + wrong)); done
+for log in "$work"/{?,10}.log; do [ -e "$log" ] || continue; cat "$log"; read -r good wrong < "${log%.log}.count" || wrong=1; passed=$((passed + good)) failed=$((failed + wrong)); done
 [ "$before" = "$(cd "$movies" && find . | sort | xargs -d '\n' stat -c '%n %s %Y' | sha256sum)" ] && ok || bad "the games' folder was changed"
 echo "$passed passed, $failed failed"
 [ $failed = 0 ]
