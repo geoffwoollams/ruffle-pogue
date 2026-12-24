@@ -922,13 +922,14 @@ impl Window {
             }
         }
         let status = self.child.finish(Duration::from_millis(500));
+        let saved = self.saves.close();
         if !inside::GONE.load(SeqCst) {
             unsafe { SDL_Quit() };
         }
         if self.outcome.as_ref().is_err_and(|e| e.code == "crashed") {
             log(format!("the player ended with {}", status.map_or("force".into(), child::describe)));
         }
-        if self.outcome.is_ok() && self.saves.failed {
+        if self.outcome.is_ok() && !saved {
             return Err(problem("save-failed", format!("a save can't be written in {}", self.saves.folder().display())));
         }
         self.outcome

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::common::{data_folder, log, read_file, write_file};
 
@@ -69,7 +70,8 @@ pub struct Saves {
     _lock: File,
     /// The save that is coming in: its file, whole size, and what is here
     coming: Option<(PathBuf, usize, Vec<u8>)>,
-    pub failed: bool,
+    /// Those that couldn't be written, to be tried again
+    unwritten: HashMap<PathBuf, Vec<u8>>,
 }
 
 pub enum Opened {
@@ -80,22 +82,28 @@ pub enum Opened {
 
 impl Saves {
     pub fn open(id: &str) -> Opened {
+        Self::open_in(data_folder().join(relative(id)))
+    }
+
+    fn open_in(folder: PathBuf) -> Opened {
         let open = || {
-            let folder = data_folder().join(relative(id));
             fs::create_dir_all(&folder)?;
-            // One that a crash left half written
+            let lock = File::options().write(true).create(true).truncate(false).open(folder.join(".lock"))?;
+            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } < 0 {
+                return Ok(None);
+            }
+            // One that a crash left half written. (Before the lock is held it could be one that another copy is writing)
             for entry in fs::read_dir(&folder)?.flatten() {
                 if entry.path().extension().is_some_and(|e| e == "new") {
                     let _ = fs::remove_file(entry.path());
                 }
             }
-            let lock = File::options().write(true).create(true).truncate(false).open(folder.join(".lock"))?;
-            Ok((folder, lock))
+            Ok(Some(lock))
         };
         match open() {
             Err(error) => Opened::CantWrite(error),
-            Ok((_, lock)) if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } < 0 => Opened::InUse,
-            Ok((folder, lock)) => Opened::Saves(Saves { folder, _lock: lock, coming: None, failed: false }),
+            Ok(None) => Opened::InUse,
+            Ok(Some(lock)) => Opened::Saves(Saves { folder, _lock: lock, coming: None, unwritten: HashMap::new() }),
         }
     }
 
@@ -108,9 +116,10 @@ impl Saves {
         let Some(file) = file_name(name).map(|f| self.folder.join(f)) else {
             return log("warning a save without a usable name is left out");
         };
-        let (mut together, mut files) = (0, 0);
+        let waiting = self.unwritten.iter().filter(|(other, _)| **other != file);
+        let (mut together, mut files) = waiting.fold((0, 0), |(size, count), (_, data)| (size + data.len() as u64, count + 1));
         for entry in fs::read_dir(&self.folder).into_iter().flatten().flatten() {
-            if entry.path() != file {
+            if entry.path() != file && !self.unwritten.contains_key(&entry.path()) {
                 files += 1;
                 together += entry.metadata().map_or(0, |m| m.len());
             }
@@ -135,21 +144,49 @@ impl Saves {
     fn finish(&mut self) {
         if let Some((file, _, data)) = self.coming.take_if(|(_, size, data)| data.len() == *size) {
             if read_file(&file, MOST).is_ok_and(|old| old == data) {
+                self.unwritten.remove(&file);
                 return;
             }
             match write_file(&file, &data) {
-                Ok(()) => self.failed = false,
+                Ok(()) => {
+                    self.unwritten.remove(&file);
+                    self.write_rest();
+                }
                 Err(error) => {
-                    self.failed = true;
                     log(format!("error a save can't be written: {error}"));
+                    self.unwritten.insert(file, data);
                 }
             }
         }
     }
 
+    /// Tries those again that couldn't be written
+    fn write_rest(&mut self) {
+        self.unwritten.retain(|file, data| {
+            let written = fs::create_dir_all(&self.folder).and_then(|()| write_file(file, data));
+            if written.is_ok() {
+                log("a save that couldn't be written before is written");
+            }
+            written.is_err()
+        });
+    }
+
+    /// At the end: whether all is written, for which it takes up to a second
+    pub fn close(&mut self) -> bool {
+        for wait in [0, 100, 200, 300, 400] {
+            if self.unwritten.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(wait));
+            self.write_rest();
+        }
+        self.unwritten.is_empty()
+    }
+
     pub fn remove(&mut self, name: &str) {
-        if let Some(file) = file_name(name) {
-            let _ = fs::remove_file(self.folder.join(file));
+        if let Some(file) = file_name(name).map(|f| self.folder.join(f)) {
+            self.unwritten.remove(&file);
+            let _ = fs::remove_file(file);
         }
     }
 }
@@ -157,6 +194,74 @@ impl Saves {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("saves-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        folder
+    }
+
+    fn opened(folder: &Path) -> Saves {
+        match Saves::open_in(folder.to_owned()) {
+            Opened::Saves(saves) => saves,
+            _ => panic!("not opened"),
+        }
+    }
+
+    fn save(saves: &mut Saves, name: &str, data: &[u8]) {
+        saves.begin(name, data.len() as u32);
+        saves.more(data);
+    }
+
+    #[test]
+    fn a_second_copy_leaves_a_half_written_save_alone() {
+        let folder = folder("second");
+        let first = opened(&folder);
+        let half = folder.join("x.sol.new");
+        fs::write(&half, "half").unwrap();
+        assert!(matches!(Saves::open_in(folder.clone()), Opened::InUse));
+        assert!(half.exists());
+        drop(first);
+        let _next = opened(&folder);
+        assert!(!half.exists());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_save_that_cannot_be_written_is_tried_again() {
+        let folder = folder("again");
+        let mut saves = opened(&folder);
+        // (something in the way that also root can't write over)
+        let block = |name: &str| fs::create_dir_all(folder.join(name).join("in-the-way")).unwrap();
+        let free = |name: &str| fs::remove_dir_all(folder.join(name)).unwrap();
+        let read = |name: &str| fs::read(folder.join(name)).ok();
+
+        block("a.sol.new");
+        save(&mut saves, "a", b"old");
+        save(&mut saves, "a", b"new");
+        // another that is written doesn't make it forgotten
+        save(&mut saves, "b", b"b");
+        assert_eq!((read("a.sol"), read("b.sol")), (None, Some(b"b".to_vec())));
+        assert!(!saves.close());
+        free("a.sol.new");
+        assert!(saves.close());
+        assert_eq!(read("a.sol"), Some(b"new".to_vec()));
+
+        // with the next that is written, unless the game has removed it
+        for name in ["c.sol.new", "d.sol.new"] {
+            block(name);
+        }
+        save(&mut saves, "c", b"c");
+        save(&mut saves, "d", b"d");
+        saves.remove("d");
+        for name in ["c.sol.new", "d.sol.new"] {
+            free(name);
+        }
+        save(&mut saves, "b", b"b2");
+        assert_eq!((read("c.sol"), read("d.sol")), (Some(b"c".to_vec()), None));
+        assert!(saves.close());
+        fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn names_stay_in_the_folder() {

@@ -16,8 +16,9 @@ python3 tests/movies.py "$work/movies"
 movies=$work/movies
 echo secret > "$work/outside/secret"; ln -s ../outside/secret "$movies/link"; cp "$movies/child.swf" "$work/outside.swf"
 before=$(cd "$movies" && find . | sort | xargs -d '\n' stat -c '%n %s %Y' | sha256sum)
-ok() { passed=$((passed + 1)); }
-bad() { failed=$((failed + 1)); echo "FAILED: $1"; }
+# (kept in a file, so that those of a check in the background count too)
+ok() { echo ok >> "$count"; }
+bad() { echo bad >> "$count"; echo "FAILED: $1"; }
 # a value in JSON: json FILE EXPRESSION
 json() { python3 -I -c 'import json, sys
 d = json.load(open(sys.argv[1]))
@@ -76,7 +77,7 @@ shows() { local got; got=$(colour "$work/$1/$2.png" "$3"); [ "$got" = same ] && 
 writes() { local got; got=$(colour "$work/$1/$2.png" 000000 "${@:5}"); [ "$got" -ge "$3" ] && [ "$got" -le "$4" ] && ok || bad "$1: a text in picture $2 has $got black points, not $3 to $4"; }
 logged() { grep -q -- "$2" "${DATA:-$work/$1/data}/log.txt" && ok || bad "$1: no \"$2\" in log.txt"; }
 unlogged() { grep -q -- "$2" "${DATA:-$work/$1/data}/log.txt" && bad "$1: \"$2\" in log.txt" || ok; }
-part() { local n=$1; shift; [[ " ${ONLY:-$1} " == *" $1 "* ]] || return; { passed=0 failed=0; "$@"; echo "$passed $failed" > "$work/$n.count"; } > "$work/$n.log" 2>&1 & }
+part() { local n=$1; shift; [[ " ${ONLY:-$1} " == *" $1 "* ]] || return; { count=$work/$n.count; "$@"; echo end >> "$count"; } > "$work/$n.log" 2>&1 & }
 game=$movies/game.swf
 
 looks() {
@@ -217,8 +218,13 @@ wrongs() {
     env SDL_VIDEO_DRIVER=nonsense RUFFLE_POGUE_DATA="$work/window/data" timeout $((20 * slower)) "$program" launch "$game" > "$work/window/out" 2> /dev/null; code window no-window
     # the same game twice, with the same saves
     DATA=$work/twice play twice-1 "$game" 0 <<< "150 quit" &
+    local first=$! half
     for ((i = 0; i < 300 * slower; i++)); do grep -qs "^ready" "$work/twice/log.txt" && break; sleep 0.1; done
-    DATA=$work/twice play twice-2 "$game" 1 <<< "1 quit"; code twice-2 already-running; wait $!
+    # what the first is in the middle of writing stays
+    half=$(echo "$work"/twice/saves/SWF-*)/half.sol.new; echo half > "$half"
+    DATA=$work/twice play twice-2 "$game" 1 <<< "1 quit"; code twice-2 already-running
+    [ -e "$half" ] && ok || bad "a second copy removes what the first is writing"
+    wait $first
     # both of its processes are stopped, one in the middle of a script and for longer than one may take, and go on
     stopped works "$movies/works.swf" 23 <<< "60 shot @1.png
 61 quit"; shows works 1 00ff00
@@ -237,8 +243,11 @@ wrongs() {
     env SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy HOME="$work/killed" RUFFLE_POGUE_DATA="$work/killed/data" "$program" launch "$game" --windowed > /dev/null 2>&1 &
     local pid=$! child
     for ((i = 0; i < 300 * slower; i++)); do grep -qs "^ready" "$work/killed/data/log.txt" && break; sleep 0.1; done
-    child=$(cat /proc/$pid/task/$pid/children); kill -9 $pid; sleep 1
-    [ -n "$child" ] && ! kill -0 $child 2> /dev/null && ok || bad "the player ($child) outlives the window"
+    child=$(cat /proc/$pid/task/$pid/children); kill -9 $pid
+    # (one that is dead can be listed for a while, as a Z without threads)
+    lives() { [[ $(ps -o stat= -p $child) =~ ^([^Z]|Z.*l) ]]; }
+    for ((i = 0; i < 10 * slower; i++)); do sleep 0.1; lives || break; done
+    [ -n "$child" ] && ! lives && ok || bad "the player ($child) outlives the window"
 }
 escapes() {
     [ -x "$escape" ] || { echo "(no build that tries to get out)"; return; }
@@ -268,6 +277,16 @@ S
     cp -r "$work/first/data" "$work/second-data"
     DATA=$work/second-data play second "$movies/game.dcr" 0 <<< "60 shot @1.png
 61 term"; shows second 1 0000ff
+    # a save that can't be written at first is written in the end
+    local kept; kept=$work/unwritten/data/$("$program" saves "$movies/game.dcr" | sed -n 's#.*\(saves/DCR[^"]*\).*#\1#p')
+    mkdir -p "$kept/key.sol.new/in-the-way"
+    (
+        for ((i = 0; i < 300 * slower; i++)); do grep -qs "a save can't be written" "$work/unwritten/data/log.txt" && break; sleep 0.1; done
+        rm -r "$kept/key.sol.new"
+    ) &
+    play unwritten "$movies/game.dcr" 0 <<< "70 key a 10
+600 quit"; wait $!
+    [ "$(cat "$kept/key.sol")" = a ] && ok || bad "a save that couldn't be written at first is gone"
     play draws "$movies/draws.dcr" 0 <<'S'
 60 shot @1.png
 70 click 100 20
@@ -282,7 +301,7 @@ S
 61 quit"
     writes font 1 700 2500 10 10 310 60; writes font 1 700 2500 10 60 310 110; writes font 1 700 2500 10 130 310 180; writes font 1 0 0 10 190 310 230
     play dcr-reaches "$movies/reaches.dcr" 0 <<< "120 quit"
-    local kept; kept=$(cd "$work"/dcr-reaches/data/saves/DCR-*/ && grep . ./*.sol | tr '\n' ' ')
+    kept=$(cd "$work"/dcr-reaches/data/saves/DCR-*/ && grep . ./*.sol | tr '\n' ' ')
     [ "$kept" = "./link.sol:got  ./own.sol:got a note ./root.sol:got  ./up.sol:got  ./web.sol:got  " ] && ok || bad "what a Shockwave game reaches: $kept"
     play dcr-hangs "$movies/hangs.dcr" 0 <<< "60 quit"; logged dcr-hangs "ended by force"
     play dcr-fills "$movies/fills.dcr" 1 --set memory=1 <<< "3000 quit"; code dcr-fills out-of-memory
@@ -306,13 +325,19 @@ within() {
         xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I tests/part.py "$program" "$game" "$work/part" "$slower")
     grep -v '^[0-9]* [0-9]*$' <<< "$said"
     local right wrong; read -r right wrong <<< "$(tail -1 <<< "$said")"
-    passed=$((passed + ${right:-0})) failed=$((failed + ${wrong:-1}))
+    for ((i = 0; i < ${right:-0}; i++)); do ok; done
+    for ((i = 0; i < ${wrong:-1}; i++)); do echo bad >> "$count"; done
 }
 part 1 looks; part 2 plays; part 3 sizes; part 4 harms; part 5 fills; part 6 floods; part 7 wrongs; part 8 escapes; part 9 shockwave
 part 0 within; part 10 late
 wait
-passed=0 failed=0
-for log in "$work"/{?,10}.log; do [ -e "$log" ] || continue; cat "$log"; read -r good wrong < "${log%.log}.count" || wrong=1; passed=$((passed + good)) failed=$((failed + wrong)); done
+count=$work/all.count
+for log in "$work"/{?,10}.log; do
+    [ -e "$log" ] || continue
+    cat "$log"
+    [ "$(tail -1 "${log%.log}.count")" = end ] || bad "$(basename "$log") has no end"
+done
 [ "$before" = "$(cd "$movies" && find . | sort | xargs -d '\n' stat -c '%n %s %Y' | sha256sum)" ] && ok || bad "the games' folder was changed"
+passed=$(cat "$work"/*.count | grep -cx ok) failed=$(cat "$work"/*.count | grep -cx bad)
 echo "$passed passed, $failed failed"
 [ $failed = 0 ]
