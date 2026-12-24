@@ -1,0 +1,13 @@
+# ruffle-pogue downloads: what Pogue downloads for Flash and Shockwave games.
+#
+# One line each:  <name> <version> <sha256> <min-pogue> <source> [<source> ...]
+#   name       runtime        ruffle-pogue for x86-64 (tar.xz): unpack anywhere, run ruffle-pogue. It needs nothing else
+#              runtime/arm64  the same for ARM64
+#   version    the release tag
+#   sha256     what the file must hash to; nothing that doesn't is used
+#   min-pogue  the oldest Pogue release the entry is for; 0 for any
+#   source     an https:// address, tried in order
+#
+# scripts/release.sh writes the entries.
+#
+# ---- entries

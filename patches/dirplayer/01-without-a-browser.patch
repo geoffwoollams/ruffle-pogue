@@ -1,0 +1,853 @@
+The player runs in a program of its own, without a browser: what it loads, its timers, its turns and its drawing go through host.rs, and what
+it uses of a page is stood in for (src/stand-ins/).
+
+--- a/vm-rust/Cargo.toml
++++ b/vm-rust/Cargo.toml
+@@ -11,12 +11,12 @@
+ crate-type = ["cdylib", "rlib"]
+ 
+ [features]
+-default = ["console_error_panic_hook"]
++default = []
+ word_hard_break = []
+ alloc-debug-overlay = []
+ 
+ [dependencies]
+-wasm-bindgen = "=0.2.108"
++wasm-bindgen = { path = "../../../src/stand-ins/wasm-bindgen" }
+ 
+ # Insertion-ordered map. `externalParamName(n)` / `externalParamValue(n)` are
+ # INDEXED accessors in Director — the params keep the order the host handed
+@@ -29,13 +29,8 @@
+ # crate; the path link makes them version-locked together in this repo.
+ xtra-sdk = { path = "../xtra-sdk" }
+ 
+-# The `console_error_panic_hook` crate provides better debugging of panics by
+-# logging them with `console.error`. This is great for development, but requires
+-# all the `std::fmt` and `std::panicking` infrastructure, so isn't great for
+-# code size when deploying.
+-console_error_panic_hook = { version = "0.1.7", optional = true }
+-wasm-bindgen-futures = "=0.4.58"
+-js-sys = "=0.3.85"
++wasm-bindgen-futures = { path = "../../../src/stand-ins/wasm-bindgen-futures" }
++js-sys = { path = "../../../src/stand-ins/js-sys" }
+ binary-reader = "0.4.5"
+ num = "0.4.1"
+ num-derive = "0.4.0"
+@@ -53,13 +48,12 @@
+ serde = { version = "1.0", features = ["derive"] }
+ serde_json = "1.0"
+ async-recursion = "1.1.1"
+-console_log = "1.0.0"
+ log = "0.4.22"
+ percent-encoding = "2"
+ xml = "1.0"
+-image = "0.25.8"
++image = { version = "0.25.8", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tiff"] }
+ rand = { version = "0.9", features = ["small_rng"] }
+-getrandom = { version = "0.3", features = ["wasm_js"] }
++getrandom = "0.3"
+ base64 = "0.22"
+ toml = "0.8"
+ dotenvy = "0.15"
+@@ -70,86 +64,13 @@
+ earcutr = "0.4"
+ lasso = "0.7.3"
+ 
+-[dev-dependencies]
+-wasm-bindgen-test = "0.3.34"
+ 
+ [dependencies.async-std]
+ version = "1.12.0"
+ features = ["unstable"]
+ 
+ [dependencies.web-sys]
+-version = "=0.3.85"
+-features = [
+-  'ImageData',
+-  'ImageBitmap',
+-  'CanvasRenderingContext2d',
+-  'TextMetrics',
+-  'Document',
+-  'Element',
+-  'EventTarget',
+-  'HtmlCanvasElement',
+-  'HtmlElement',
+-  'MouseEvent',
+-  'Node',
+-  'Window',
+-  'Crypto',
+-  'Location',
+-  'console',
+-  'Headers',
+-  'Request',
+-  'RequestInit',
+-  'RequestMode',
+-  'Response',
+-  'ReadableStream',
+-  'ReadableStreamDefaultReader',
+-  'console',
+-  'CssStyleDeclaration',
+-  'BinaryType',
+-  'Blob',
+-  'CloseEvent',
+-  'ErrorEvent',
+-  'FileReader',
+-  'MessageEvent',
+-  'ProgressEvent',
+-  'WebSocket',
+-  'CustomEvent',
+-  'CustomEventInit',
+-  'Event',
+-  'AudioContext',
+-  'AudioBuffer',
+-  'AudioBufferSourceNode',
+-  'GainNode',
+-  'StereoPannerNode',
+-  'AudioParam',
+-  'AudioNode',
+-  'AudioDestinationNode',
+-  'Blob',
+-  'BlobPropertyBag',
+-  'Url',
+-  'HtmlAudioElement',
+-  'OfflineAudioContext',
+-  'AudioContextState',
+-  # WebGL2 features for GPU-accelerated rendering
+-  'WebGl2RenderingContext',
+-  'WebGlProgram',
+-  'WebGlShader',
+-  'WebGlBuffer',
+-  'WebGlTexture',
+-  'WebGlFramebuffer',
+-  'WebGlRenderbuffer',
+-  'WebGlUniformLocation',
+-  'WebGlVertexArrayObject',
+-  'WebGlActiveInfo',
+-  'WebGlContextAttributes',
+-  'MessageChannel',
+-  'MessagePort',
+-  'Storage',
+-  'Navigator',
+-  'Screen',
+-  'Performance',
+-  'Clipboard',
+-  'FormData',
+-]
++path = "../../../src/stand-ins/web-sys"
+ 
+ [dependencies.flate2]
+ version = "1.0.27"
+--- a/vm-rust/src/host.rs
++++ b/vm-rust/src/host.rs
+@@ -0,0 +1,297 @@
++//! For a program that plays movies without a page around them. What a page's scripts do for the player in a browser is done
++//! here: files, timers, the turns of its event loop, drawing, and what the movie asks of the window.
++
++use std::cell::{Cell, RefCell};
++use std::time::{Duration, Instant};
++
++use indexmap::IndexMap;
++use url::Url;
++use wasm_bindgen::JsCast;
++use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, WebGl2RenderingContext};
++
++use crate::player::bitmap::bitmap::{get_system_default_palette, Bitmap, PaletteRef};
++use crate::player::bitmap::manager::BitmapManager;
++use crate::player::commands::{player_dispatch, PlayerVMCommand};
++use crate::player::font::BitmapFont;
++use crate::player::net_task::NetResult;
++use crate::player::{init_player, reserve_player_mut, reserve_player_ref, testing_shared};
++use crate::rendering::{create_canvas2d_renderer, try_create_webgl2_renderer, with_renderer_mut};
++use crate::rendering_gpu::{DynamicRenderer, Renderer};
++
++/// Told the size of the first movie once it has been read, before its scripts begin
++pub type Read = Box<dyn FnOnce(u32, u32)>;
++pub type Files = Box<dyn Fn(&Url) -> Option<Vec<u8>>>;
++
++thread_local! {
++    static FILES: RefCell<Option<Files>> = const { RefCell::new(None) };
++    static READ: RefCell<Option<Read>> = const { RefCell::new(None) };
++    static LOADED: RefCell<Option<Result<(), String>>> = const { RefCell::new(None) };
++    static FAILED: Cell<bool> = const { Cell::new(false) };
++    static QUIT: Cell<bool> = const { Cell::new(false) };
++    static DRAWN: Cell<Option<Instant>> = const { Cell::new(None) };
++}
++
++/// What a movie loads: the program decides what there is
++pub(crate) fn fetch(url: &Url) -> NetResult {
++    const NOT_THERE: i32 = 4;
++    FILES.with(|files| files.borrow().as_ref().and_then(|files| files(url))).ok_or(NOT_THERE)
++}
++
++pub(crate) fn loaded(result: Result<(u32, u32), String>) {
++    if let Ok((width, height)) = result
++        && let Some(read) = READ.take()
++    {
++        read(width, height);
++    }
++    let result = result.map(|_| ());
++    LOADED.with(|loaded| {
++        loaded.borrow_mut().get_or_insert(result);
++    });
++}
++
++pub(crate) fn quit() {
++    QUIT.set(true);
++}
++
++/// Starts to load a movie, which begins as soon as it can. `base` is the address its files are found under.
++pub fn start(movie: &Url, base: &Url, parameters: IndexMap<String, String>, files: Files, read: Read) {
++    FILES.with(|f| *f.borrow_mut() = Some(files));
++    READ.set(Some(read));
++    init_player();
++    system_font();
++    player_dispatch(PlayerVMCommand::SetExternalParams(parameters));
++    player_dispatch(PlayerVMCommand::SetBasePath(base.to_string()));
++    player_dispatch(PlayerVMCommand::LoadMovieFromFile(movie.to_string(), true));
++}
++
++/// Whether the first movie has been read, or what is wrong with it
++pub fn movie() -> Option<Result<(), String>> {
++    LOADED.with(|loaded| loaded.borrow().clone())
++}
++
++/// Begins one of the player's tasks. What runs them says nothing of a panic in one, and the movie would stand still for ever
++pub(crate) fn spawn_local<T: 'static>(task: impl Future<Output = T> + 'static) -> async_std::task::JoinHandle<T> {
++    let mut task = Box::pin(task);
++    async_std::task::spawn_local(std::future::poll_fn(move |context| {
++        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.as_mut().poll(context))).unwrap_or_else(|panic| {
++            FAILED.set(true);
++            std::panic::resume_unwind(panic)
++        })
++    }))
++}
++
++/// The player has made a mistake, and can't go on
++pub fn has_failed() -> bool {
++    FAILED.get()
++}
++
++/// The movie has ended the program that played it
++pub fn has_quit() -> bool {
++    QUIT.get()
++}
++
++pub fn stage() -> (u32, u32) {
++    let (width, height) = reserve_player_ref(crate::player::stage::stage_canvas_dims);
++    (width.clamp(1, 4096), height.clamp(1, 4096))
++}
++
++/// Lets the movie go on for this long
++pub fn turn(time: Duration) {
++    let now = testing_shared::now_ms();
++    let due: Vec<String> = reserve_player_mut(|player| {
++        let playing = player.is_playing;
++        let timeouts = player.timeout_manager.timeouts.values_mut();
++        let due = timeouts.filter(|t| playing && t.is_scheduled && t.next_fire_ms <= now);
++        due.map(|t| {
++            t.next_fire_ms = now + t.period as f64;
++            t.name.clone()
++        })
++        .collect()
++    });
++    for name in due {
++        player_dispatch(PlayerVMCommand::TimeoutTriggered(name));
++    }
++    web_sys::ended();
++    async_std::task::block_on(async_std::task::sleep(time));
++}
++
++/// A text field of the movie's has the keyboard
++pub fn typing() -> bool {
++    reserve_player_ref(crate::player::keyboard_events::focused_member_is_editable)
++}
++
++/// The pointer as the movie wants it
++#[derive(Clone, Debug, PartialEq)]
++pub enum Pointer {
++    /// By its name in CSS
++    Named(String),
++    /// Its pixels as in a frame, and which of them points
++    Picture { width: u32, pixels: Vec<u8>, x: i32, y: i32 },
++}
++
++pub struct Frame {
++    pub width: u32,
++    pub height: u32,
++    /// Red, green, blue and alpha, from the top down
++    pub pixels: Vec<u8>,
++    pub pointer: Pointer,
++}
++
++/// Draws the stage, if it is time to or `all` is true
++pub fn draw(all: bool) -> Option<Frame> {
++    let size = stage();
++    let (due, held) = reserve_player_ref(|player| {
++        let every = Duration::from_secs(1) / player.current_frame_tempo.clamp(24, 120);
++        let due = (player.is_playing || player.stage_dirty) && DRAWN.get().is_none_or(|at| at.elapsed() >= every);
++        // Between something pressed and the frame after it the stage isn't drawn, as in a browser
++        let held = player.draw_hold_since_ms.is_some_and(|since| player.is_playing && chrono::Utc::now().timestamp_millis() - since < 250);
++        (due, held)
++    });
++    if !(all || due && !held) || !matches!(movie(), Some(Ok(()))) {
++        return None;
++    }
++    DRAWN.set(Some(Instant::now()));
++    with_renderer_mut(|renderer| {
++        let renderer = renderer.get_or_insert_with(|| match try_create_webgl2_renderer(size) {
++            Some(renderer) => DynamicRenderer::WebGL2(renderer),
++            None => DynamicRenderer::Canvas2D(create_canvas2d_renderer(size)),
++        });
++        if renderer.size() != size {
++            renderer.set_size(size.0, size.1);
++        }
++        reserve_player_mut(|player| {
++            renderer.draw_frame(player);
++            player.stage_dirty = false;
++        });
++        let canvas = renderer.canvas();
++        let (width, height, pixels) = read(canvas)?;
++        let css = canvas.style().get_property_value("cursor").unwrap_or_default();
++        Some(Frame { width, height, pixels, pointer: pointer(&css) })
++    })
++}
++
++/// The name of what draws, for a log
++pub fn renderer() -> &'static str {
++    with_renderer_mut(|renderer| renderer.as_ref().map_or("none", |r| r.backend_name()))
++}
++
++fn read(canvas: &HtmlCanvasElement) -> Option<(u32, u32, Vec<u8>)> {
++    let gl = with_context::<WebGl2RenderingContext>(canvas, "webgl2");
++    if let Some(gl) = gl {
++        let (width, height, pixels) = gl.read_canvas()?;
++        let row = width as usize * 4;
++        return Some((width, height, pixels.chunks_exact(row).rev().flatten().copied().collect()));
++    }
++    let flat = with_context::<CanvasRenderingContext2d>(canvas, "2d")?;
++    let picture = flat.get_image_data(0.0, 0.0, canvas.width() as f64, canvas.height() as f64).ok()?;
++    Some((picture.width(), picture.height(), picture.data().0))
++}
++
++fn with_context<T: JsCast>(canvas: &HtmlCanvasElement, kind: &str) -> Option<T> {
++    canvas.has_context(kind).then(|| canvas.get_context(kind).ok().flatten()?.dyn_into().ok()).flatten()
++}
++
++fn pointer(css: &str) -> Pointer {
++    let picture = || {
++        use base64::Engine;
++        let (data, rest) = css.strip_prefix("url(\"data:image/png;base64,")?.split_once("\")")?;
++        let mut numbers = rest.trim_end_matches(", auto").split_whitespace().map(|n| n.parse().ok());
++        let png = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
++        let picture = image::load_from_memory(&png).ok()?.to_rgba8();
++        Some(Pointer::Picture { width: picture.width(), pixels: picture.into_raw(), x: numbers.next()??, y: numbers.next()?? })
++    };
++    picture().unwrap_or_else(|| Pointer::Named(css.to_owned()))
++}
++
++/// A font like the one of this name, drawn from the computer's or our own at this size: each letter in a cell of a picture. The
++/// style is 1 for bold and 2 for italic.
++pub(crate) fn draw_font(bitmaps: &mut BitmapManager, name: &str, size: u16, style: u8) -> Option<BitmapFont> {
++    const COLUMNS: u32 = 16;
++    const ROWS: u32 = 14;
++    const LARGEST: u16 = 200;
++    // "Name Bold *" is what a movie calls a font it brings
++    let (mut bold, mut italic) = (style & 1 != 0, style & 2 != 0);
++    let family: Vec<&str> = name
++        .split(['*', '_', ' ', ',', '"', '\''])
++        .filter(|word| match word.to_ascii_lowercase().as_str() {
++            "" => false,
++            "bold" => {
++                bold = true;
++                false
++            }
++            "italic" | "oblique" => {
++                italic = true;
++                false
++            }
++            _ => true,
++        })
++        .collect();
++    let canvas = HtmlCanvasElement::blank();
++    let context = canvas.get_context("2d").ok()??.dyn_into::<CanvasRenderingContext2d>().ok()?;
++    let font = format!("{}{}{}px {}", if italic { "italic " } else { "" }, if bold { "bold " } else { "" }, size.min(LARGEST), family.join(" "));
++    context.set_font(&font);
++    let letters: Vec<String> = (32..=255).map(|code| crate::io::encoding::win1252_byte_to_char(code).to_string()).collect();
++    let widths: Vec<u16> = letters.iter().map(|l| context.measure_text(l).map_or(0.0, |m| m.width()).round().clamp(0.0, 1000.0) as u16).collect();
++    let whole = context.measure_text("Mg").ok()?;
++    let above = whole.font_bounding_box_ascent().ceil().clamp(1.0, 1000.0);
++    // (and a little more, as slanted letters reach over their width)
++    let cell_width = widths.iter().max()? + 2 + size.min(LARGEST) / 8;
++    let cell_height = (above + whole.font_bounding_box_descent().ceil().clamp(0.0, 1000.0)) as u16 + 1;
++    // between the cells, as some letters reach out of theirs
++    let apart = size.min(LARGEST) / 4 + 1;
++    let (across, down) = ((cell_width + apart) as u32, (cell_height + apart) as u32);
++    canvas.set_width(COLUMNS * across);
++    canvas.set_height(ROWS * down);
++    context.set_font(&font);
++    for (at, letter) in (0..).zip(&letters) {
++        let (x, y) = (at % COLUMNS * across + apart as u32, at / COLUMNS * down + apart as u32);
++        let _ = context.fill_text(letter, x as f64, y as f64 + above);
++    }
++    let picture = context.get_image_data(0.0, 0.0, canvas.width() as f64, canvas.height() as f64).ok()?;
++    let (width, height, mut data) = (picture.width() as u16, picture.height() as u16, picture.data().0);
++    for pixel in data.chunks_exact_mut(4).filter(|pixel| pixel[3] == 0) {
++        pixel[..3].fill(255);
++    }
++    let bitmap = Bitmap {
++        width,
++        height,
++        data,
++        bit_depth: 32,
++        original_bit_depth: 32,
++        palette_ref: PaletteRef::BuiltIn(get_system_default_palette()),
++        matte: None,
++        use_alpha: true,
++        trim_white_space: false,
++        was_trimmed: false,
++        version: 0,
++    };
++    Some(BitmapFont {
++        bitmap_ref: bitmaps.add_bitmap(bitmap),
++        char_width: cell_width,
++        char_height: cell_height,
++        grid_columns: COLUMNS as u8,
++        grid_rows: ROWS as u8,
++        grid_cell_width: across as u16,
++        grid_cell_height: down as u16,
++        char_offset_x: apart,
++        char_offset_y: apart,
++        first_char_num: 32,
++        font_name: name.into(),
++        font_size: size,
++        font_style: style,
++        char_widths: Some(widths),
++        pfr_native_size: 0,
++    })
++}
++
++/// The font for a text that names none
++fn system_font() {
++    reserve_player_mut(|player| {
++        let Some(font) = draw_font(&mut player.bitmap_manager, "Arial", 12, 0) else { return };
++        let font = std::rc::Rc::new(BitmapFont { font_name: "System".into(), ..font });
++        let number = player.font_manager.font_counter;
++        player.font_manager.font_counter += 1;
++        player.font_manager.fonts.insert(number, font.clone());
++        player.font_manager.system_font = Some(font);
++    });
++}
+--- a/vm-rust/src/js_api.rs
++++ b/vm-rust/src/js_api.rs
+@@ -99,17 +99,10 @@
+     String::from_utf8_lossy(s.as_bytes()).into_owned()
+ }
+ 
+-#[cfg(target_arch = "wasm32")]
+ pub fn safe_js_string(s: &str) -> JsValue {
+     JsValue::from_str(&safe_string(s))
+ }
+ 
+-#[cfg(not(target_arch = "wasm32"))]
+-pub fn safe_js_string(s: &str) -> JsValue {
+-    let _ = s;
+-    JsValue::NULL
+-}
+-
+ #[wasm_bindgen(getter_with_clone)]
+ pub struct OnMovieLoadedCallbackData {
+     pub version: u16,
+@@ -2098,8 +2091,12 @@
+     pub fn dispatch_clear_timeout(_: &str) {}
+     #[allow(dead_code)]
+     pub fn dispatch_clear_timeouts() {}
+-    pub fn dispatch_movie_loaded(_: &DirectorFile) {}
+-    pub fn dispatch_movie_load_failed(_: &str, _: &str) {}
++    pub fn dispatch_movie_loaded(file: &DirectorFile) {
++        let config = &file.config;
++        let size = (config.movie_right.saturating_sub(config.movie_left), config.movie_bottom.saturating_sub(config.movie_top));
++        crate::host::loaded(Ok((size.0.into(), size.1.into())));
++    }
++    pub fn dispatch_movie_load_failed(_: &str, error: &str) { crate::host::loaded(Err(error.to_owned())) }
+     pub fn dispatch_flash_member_loaded(_: i32, _: i32, _: i32, _: &[u8], _: u32, _: u32, _: bool, _: i32) {}
+     pub fn dispatch_flash_member_unloaded(_: i32) {}
+     pub fn dispatch_flash_reset_all() {}
+--- a/vm-rust/src/lib.rs
++++ b/vm-rust/src/lib.rs
+@@ -1,5 +1,6 @@
+ #![allow(static_mut_ref)]
+ pub mod cursor;
++pub mod host;
+ pub mod io;
+ pub mod js_api;
+ pub mod player;
+@@ -7,7 +8,7 @@
+ pub mod rendering_gpu;
+ pub mod utils;
+ 
+-use async_std::task::spawn_local;
++use crate::host::spawn_local;
+ use log::{debug, warn};
+ use js_api::JsApi;
+ use num::ToPrimitive;
+--- a/vm-rust/src/player/handlers/datum_handlers/sound_channel.rs
++++ b/vm-rust/src/player/handlers/datum_handlers/sound_channel.rs
+@@ -32,7 +32,7 @@
+ 
+ use js_sys::Uint8Array;
+ use log::{debug, error, warn};
+-use wasm_bindgen_futures::spawn_local;
++use crate::host::spawn_local;
+ 
+ // Standard IMA ADPCM tables
+ const STEP_TABLE: [i32; 89] = [
+@@ -1044,10 +1044,7 @@
+ 
+ impl SoundManager {
+     pub fn new(num_channels: usize) -> Result<Self, ScriptError> {
+-        #[cfg(target_arch = "wasm32")]
+         let context = Some(Arc::new(getAudioContext()));
+-        #[cfg(not(target_arch = "wasm32"))]
+-        let context: Option<Arc<AudioContext>> = None;
+ 
+         let mut channels = Vec::with_capacity(num_channels);
+         for i in 0..num_channels {
+--- a/vm-rust/src/player/handlers/manager.rs
++++ b/vm-rust/src/player/handlers/manager.rs
+@@ -1896,6 +1896,10 @@
+             }
+             Some(BuiltInSymbol::Delay) => MovieHandlers::delay(args),
+             Some(BuiltInSymbol::Halt) => MovieHandlers::halt(args),
++            Some(BuiltInSymbol::Quit) => {
++                crate::host::quit();
++                MovieHandlers::halt(args)
++            }
+             Some(BuiltInSymbol::StartTimer) => Self::start_timer(args),
+             Some(BuiltInSymbol::ExternalEvent) => Self::external_event(args),
+             Some(BuiltInSymbol::DontPassEvent) => Self::dont_pass_event(args),
+--- a/vm-rust/src/player/keyboard_events.rs
++++ b/vm-rust/src/player/keyboard_events.rs
+@@ -43,7 +43,7 @@
+ }
+ 
+ /// Whether the focused sprite's member is an editable Field or Text.
+-fn focused_member_is_editable(player: &DirPlayer) -> bool {
++pub(crate) fn focused_member_is_editable(player: &DirPlayer) -> bool {
+     if player.keyboard_focus_sprite < 0 {
+         return false;
+     }
+--- a/vm-rust/src/player/mod.rs
++++ b/vm-rust/src/player/mod.rs
+@@ -71,11 +71,11 @@
+     DatumAllocator, DatumAllocatorTrait, ResetableAllocator, ScriptInstanceAllocatorTrait,
+ };
+ use async_recursion::async_recursion;
++use crate::host::spawn_local;
+ use async_std::{
+     channel::{self, Sender},
+     future::{self, timeout},
+     sync::Mutex,
+-    task::spawn_local,
+ };
+ use cast_manager::CastPreloadReason;
+ use cast_member::CastMemberType;
+@@ -4481,7 +4481,7 @@
+ {
+     // `use ... as raw` (no trailing `(`) so the bulk `crate::player::spawn_player_local(`
+     // → `spawn_player_local(` rewrite doesn't turn this into infinite recursion.
+-    use async_std::task::spawn_local as raw;
++    use crate::host::spawn_local as raw;
+     let id = unsafe { ACTIVE_PLAYER_ID };
+     raw(WithActivePlayer { id, inner: fut });
+ }
+@@ -7318,7 +7318,7 @@
+ // }
+ 
+ pub fn init_player() {
+-    console_log::init_with_level(log::Level::Error).unwrap_or(());
++    
+     let (tx, rx) = channel::unbounded();
+     let (event_tx, event_rx) = channel::unbounded();
+     unsafe {
+--- a/vm-rust/src/player/net_manager.rs
++++ b/vm-rust/src/player/net_manager.rs
+@@ -249,8 +249,6 @@
+             return existing_task.id;
+         }
+         let task_id = net_task.id;
+-        let resolved_url_str = net_task.resolved_url.to_string();
+-        let is_file_url = resolved_url_str.starts_with("file://");
+ 
+         // Set task initial state
+         {
+@@ -261,59 +259,8 @@
+         // Push the task
+         self.tasks.insert(task_id, net_task.clone());
+ 
+-        // For file:// URLs, don't execute the fetch task - wait for JS to provide data
+-        if is_file_url {
+-            #[cfg(target_arch = "wasm32")]
+-            {
+-                // Emit event to request file data from Electron
+-                let window = web_sys::window().unwrap();
+-                let event_init = web_sys::CustomEventInit::new();
+-                let detail = js_sys::Object::new();
+-                js_sys::Reflect::set(&detail, &"taskId".into(), &task_id.into()).unwrap();
+-                js_sys::Reflect::set(&detail, &"url".into(), &resolved_url_str.into()).unwrap();
+-                event_init.set_detail(&detail);
+-
+-                let event =
+-                    web_sys::CustomEvent::new_with_event_init_dict("dirplayer:netRequest", &event_init)
+-                        .unwrap();
+-                window.dispatch_event(&event).unwrap();
+-            }
+-            #[cfg(not(target_arch = "wasm32"))]
+-            {
+-                // In native (test) mode, read the file directly from disk
+-                // and fulfill the task immediately (no spawn_local) so that
+-                // await_task callers don't block on a future that never runs.
+-                // `Url::to_file_path`, NOT a `strip_prefix("file://")`.
+-                //
+-                // A well-formed file URL is `file:///E:/dir/x.cct` on Windows and
+-                // `file:///home/u/x.cct` elsewhere - three slashes either way.
+-                // Chopping just `file://` leaves `/E:/dir/x.cct`, and that leading
+-                // slash before the drive letter makes `fs::read` fail on Windows
+-                // while working by accident on macOS/Linux. `to_file_path` decodes
+-                // percent-escapes and yields a real platform path on all three.
+-                let result: super::net_task::NetResult = match net_task
+-                    .resolved_url
+-                    .to_file_path()
+-                    .map_err(|_| ())
+-                    .and_then(|p| std::fs::read(p).map_err(|_| ()))
+-                {
+-                    Ok(bytes) => Ok(bytes),
+-                    Err(_) => Err(-1),
+-                };
+-                let mut shared_state = self.shared_state.try_lock().unwrap();
+-                let final_bytes = match &result {
+-                    Ok(bytes) => bytes.len() as u64,
+-                    Err(_) => 0,
+-                };
+-                let new_state = super::net_task::NetTaskState {
+-                    result: Some(result),
+-                    bytes_loaded: final_bytes,
+-                    bytes_total: final_bytes,
+-                };
+-                shared_state.task_states.insert(task_id, new_state);
+-            }
+-        } else {
+-            // Execute normal HTTP fetch
++        {
++            // What there is, the program says
+             let shared_state_arc = Arc::clone(&self.shared_state);
+             crate::player::spawn_player_local(async move {
+                 Self::execute_task(task_id.clone(), net_task, shared_state_arc).await;
+@@ -383,18 +330,20 @@
+     let parsed_path = Path::new(slash_norm.as_str());
+     let parsed_url = Url::parse(&slash_norm);
+ 
+-    if let Ok(parsed_url) = parsed_url {
++    if let Ok(parsed_url) = &parsed_url {
+         if parsed_url.has_host() {
+-            return parsed_url;
++            return parsed_url.clone();
+         }
+     }
+ 
++    // What a movie asks for can be anything: an address that can't be is one where nothing is
++    let nowhere = || Url::parse("about:blank").unwrap();
+     if parsed_path.is_absolute() {
+-        return Url::parse(format!("file:///{slash_norm}").as_str()).unwrap();
++        Url::parse(format!("file:///{slash_norm}").as_str()).unwrap_or_else(|_| nowhere())
+     } else if let Some(base_path) = base_path {
+-        return base_path.join(url).unwrap();
++        base_path.join(url).unwrap_or_else(|_| nowhere())
+     } else {
+-        return Url::parse(&slash_norm).unwrap();
++        parsed_url.unwrap_or_else(|_| nowhere())
+     }
+ }
+ 
+--- a/vm-rust/src/player/net_task.rs
++++ b/vm-rust/src/player/net_task.rs
+@@ -1,15 +1,9 @@
+ use std::sync::Arc;
+ 
+ use async_std::sync::Mutex;
+-use js_sys::Uint8Array;
+ use log::debug;
+ use url::Url;
+-use wasm_bindgen::JsCast;
+-use wasm_bindgen::JsValue;
+-use wasm_bindgen_futures::JsFuture;
+-use web_sys::Response;
+ 
+-use percent_encoding::percent_decode_str;
+ 
+ use crate::player::net_manager::NetManagerSharedState;
+ 
+@@ -87,124 +81,12 @@
+ 
+     // Normal HTTP(S) fetch
+     // Note: file:// URLs are handled in preload_net_thing and never reach this function
+-    let window = web_sys::window().unwrap();
+-
+-    let mut url_string = task.resolved_url.to_string();
+-    url_string = percent_decode_str(&url_string)
+-        .decode_utf8()
+-        .unwrap()
+-        .to_string();
+-
+-    let request = match task.method {
+-        HttpMethod::Get => web_sys::Request::new_with_str(&url_string.as_str()).unwrap(),
+-        HttpMethod::Post => {
+-            let mut opts = web_sys::RequestInit::new();
+-            opts.method("POST");
+-
+-            if let Some(post_data) = &task.post_data {
+-                opts.body(Some(&JsValue::from_str(post_data)));
+-            }
+-
+-            // Set Content-Type to form-urlencoded so servers populate
+-            // $_POST (PHP) / request.form (others). Without this, fetch()
+-            // defaults string bodies to text/plain, which most server-side
+-            // form parsers ignore.
+-            let headers = web_sys::Headers::new().unwrap();
+-            headers
+-                .set("Content-Type", "application/x-www-form-urlencoded")
+-                .unwrap();
+-            opts.headers(&headers);
+-
+-            web_sys::Request::new_with_str_and_init(&url_string.as_str(), &opts).unwrap()
+-        }
+-    };
+-
+-    let resp_result = JsFuture::from(window.fetch_with_request(&request)).await;
+-    let resp_value = match resp_result {
+-        Ok(v) => v,
+-        Err(_) => return Err(4),
+-    };
+-
+-    assert!(resp_value.is_instance_of::<Response>());
+-    let resp: Response = resp_value.dyn_into().unwrap();
+-    if resp.status() != 200 {
+-        return Err(4);
+-    }
+-
+-    // Get Content-Length for bytesTotal
+-    let content_length: u64 = resp
+-        .headers()
+-        .get("content-length")
+-        .ok()
+-        .flatten()
+-        .and_then(|s| s.parse().ok())
+-        .unwrap_or(0);
+-
+-    {
+-        let mut state = shared_state.lock().await;
+-        state.update_task_progress(task.id, 0, content_length);
+-    }
+-
+-    // Try streaming via ReadableStream for progress updates
+-    let body = resp.body();
+-    if let Some(body) = body {
+-        let reader = body.get_reader();
+-        let reader: web_sys::ReadableStreamDefaultReader = reader.dyn_into().unwrap();
+-        let mut bytes = Vec::new();
+-
+-        loop {
+-            let chunk_result = JsFuture::from(reader.read()).await;
+-            let chunk = match chunk_result {
+-                Ok(v) => v,
+-                Err(_) => return Err(4),
+-            };
+-
+-            let done = js_sys::Reflect::get(&chunk, &"done".into())
+-                .unwrap()
+-                .as_bool()
+-                .unwrap_or(true);
+-
+-            if done {
+-                // Final progress. If the server didn't advertise Content-Length
+-                // (e.g. a CORS proxy stripped it), report the actual byte count
+-                // as the total so getStreamStatus(netID)[#bytestotal] is non-zero
+-                // and Director's `percentloaded` reaches 100 on completion
+-                // (DGS's showGameLoadStats divides by #bytestotal — 0 leaves the
+-                // loading bar stuck and `percentloaded` at 0 forever).
+-                let mut state = shared_state.lock().await;
+-                let total = content_length.max(bytes.len() as u64);
+-                state.update_task_progress(task.id, bytes.len() as u64, total);
+-                break;
+-            }
+-
+-            let value = js_sys::Reflect::get(&chunk, &"value".into()).unwrap();
+-            let array = Uint8Array::new(&value);
+-            bytes.extend_from_slice(&array.to_vec());
+-
+-            // Update progress
+-            {
+-                let mut state = shared_state.lock().await;
+-                state.update_task_progress(task.id, bytes.len() as u64, content_length);
+-            }
+-        }
+-
+-        maybe_hold_dcr_for_preloader(&task.url).await;
+-        Ok(bytes)
+-    } else {
+-        // Fallback: no body stream, read all at once
+-        let blob = JsFuture::from(resp.array_buffer().unwrap()).await.unwrap();
+-        let blob_buffer = Uint8Array::new(&blob);
+-        let bytes = blob_buffer.to_vec();
+-
+-        {
+-            let mut state = shared_state.lock().await;
+-            let total = content_length.max(bytes.len() as u64);
+-            state.update_task_progress(task.id, bytes.len() as u64, total);
+-        }
+-
+-        maybe_hold_dcr_for_preloader(&task.url).await;
+-        Ok(bytes)
+-    }
++    // As from a network, it is there with a later turn
++    async_std::task::sleep(std::time::Duration::from_millis(1)).await;
++    let bytes = crate::host::fetch(&task.resolved_url)?;
++    shared_state.lock().await.update_task_progress(task.id, bytes.len() as u64, bytes.len() as u64);
++    maybe_hold_dcr_for_preloader(&task.url).await;
++    Ok(bytes)
+ }
+ 
+ /// Neopets DGS shows a Flash preloader whose guest-login prompt is only
+--- a/vm-rust/src/player/symbols/builtin.rs
++++ b/vm-rust/src/player/symbols/builtin.rs
+@@ -546,6 +546,7 @@
+     "stopSound" => StopSound,
+     "delay" => Delay,
+     "halt" => Halt,
++    "quit" => Quit,
+     "startTimer" => StartTimer,
+     "externalEvent" => ExternalEvent,
+     "dontPassEvent" => DontPassEvent,
+--- a/vm-rust/src/player/xtra/multiuser/mod.rs
++++ b/vm-rust/src/player/xtra/multiuser/mod.rs
+@@ -4,7 +4,8 @@
+ pub mod types;
+ 
+ use std::collections::VecDeque;
+-use async_std::{channel::Sender, task::spawn_local};
++use async_std::channel::Sender;
++use crate::host::spawn_local;
+ use binary_reader::BinaryReader;
+ use fxhash::FxHashMap;
+ use itertools::Itertools;
+--- a/vm-rust/src/rendering.rs
++++ b/vm-rust/src/rendering.rs
+@@ -5,7 +5,7 @@
+     rc::Rc,
+ };
+ 
+-use async_std::task::spawn_local;
++use crate::host::spawn_local;
+ use chrono::Local;
+ use itertools::Itertools;
+ use log::{debug, warn};

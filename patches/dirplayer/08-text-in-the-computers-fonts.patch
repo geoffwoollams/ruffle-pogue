@@ -1,0 +1,701 @@
+The fonts a movie brings, and those it only names, are drawn from the computer's own and at the size asked for. What read a movie's
+fonts isn't here.
+
+--- a/vm-rust/src/director/chunks/mod.rs
++++ b/vm-rust/src/director/chunks/mod.rs
+@@ -14,7 +14,6 @@
+ pub mod literal;
+ pub mod media;
+ pub mod palette;
+-pub mod pfr1;
+ pub mod score;
+ pub mod score_order;
+ pub mod tile_list;
+--- a/vm-rust/src/director/chunks/xmedia.rs
++++ b/vm-rust/src/director/chunks/xmedia.rs
+@@ -1,10 +1,6 @@
+ use binary_reader::{BinaryReader, Endian};
+ use log::{debug, warn};
+ 
+-// Import the new PFR1 parser
+-use super::pfr1;
+-use super::pfr1::types::Pfr1ParsedFont;
+-
+ // Import the XMED styled text parser
+ pub use super::xmedia_styled_text::XmedStyledText;
+ 
+@@ -12,12 +8,6 @@
+     pub raw_data: Vec<u8>,
+ }
+ 
+-pub struct PfrFont {
+-    pub font_name: String,
+-    pub parsed: Pfr1ParsedFont,
+-    pub raw_data: Vec<u8>,
+-}
+-
+ impl XMediaChunk {
+     pub fn from_reader(reader: &mut BinaryReader) -> Result<XMediaChunk, String> {
+         let original_endian = reader.endian;
+@@ -108,4 +98,4 @@
+             }
+         }
+     }
+-
++}
+--- a/vm-rust/src/js_api.rs
++++ b/vm-rust/src/js_api.rs
+@@ -859,12 +859,6 @@
+                 map.str_set("data_size", &JsValue::from_f64(xm.raw_data.len() as f64));
+                 if xm.is_pfr_font() {
+                     map.str_set("content_type", &JsValue::from_str("PFR1 Font"));
+-                    if let Some(font) = xm.parse_pfr_font() {
+-                        map.str_set("font_name", &JsValue::from_str(&ascii_safe(&font.font_name)));
+-                        map.str_set("outline_glyph_count", &JsValue::from_f64(font.parsed.glyphs.len() as f64));
+-                        map.str_set("bitmap_glyph_count", &JsValue::from_f64(font.parsed.bitmap_glyphs.len() as f64));
+-                        map.str_set("target_em_px", &JsValue::from_f64(font.parsed.target_em_px as f64));
+-                    }
+                 } else if xm.is_styled_text() {
+                     map.str_set("content_type", &JsValue::from_str("Styled Text"));
+                     if let Some(st) = xm.parse_styled_text() {
+--- a/vm-rust/src/player/bitmap/drawing.rs
++++ b/vm-rust/src/player/bitmap/drawing.rs
+@@ -3593,15 +3593,8 @@
+         top_spacing: i16,
+     ) {
+         let mut x = loc_h;
+-        // Paige draws the baseline at lineTop + ascent. For PFR strikes, anchor
+-        // the scanned cap-top at the sprite top so the baseline lands at the
+-        // strike's real ascent instead of ~2px low (see pfr_strike_vertical_metrics).
+-        let (cap_top, _desc_bottom) =
+-            crate::player::font::pfr_strike_vertical_metrics(font, font_bitmap);
+-        let mut y = match cap_top {
+-            Some(t) => loc_v - t,
+-            None => loc_v + top_spacing as i32,
+-        };
++        // the baseline is at lineTop + ascent, as it is in a cell
++        let mut y = loc_v + top_spacing as i32;
+         // `line_spacing` is the member's fixedLineSpace. Director 11.5 defines
+         // it as the ABSOLUTE height of each line ("height in absolute pixels of
+         // each line"), NOT extra leading added on top of the glyph cell. This
+@@ -3669,14 +3662,8 @@
+         // Break text into wrapped lines
+         let lines = Self::wrap_text_lines(text, font, max_width);
+ 
+-        // Paige baseline = lineTop + ascent; anchor the strike cap-top at the
+-        // sprite top (see pfr_strike_vertical_metrics) so PFR text isn't ~2px low.
+-        let (cap_top, _desc_bottom) =
+-            crate::player::font::pfr_strike_vertical_metrics(font, font_bitmap);
+-        let mut y = match cap_top {
+-            Some(t) => loc_v - t,
+-            None => loc_v + top_spacing as i32,
+-        };
++        // the baseline is at lineTop + ascent, as it is in a cell
++        let mut y = loc_v + top_spacing as i32;
+         for line in &lines {
+             // Calculate x based on alignment
+             let line_w: i32 = line.chars()
+--- a/vm-rust/src/player/bitmap/manager.rs
++++ b/vm-rust/src/player/bitmap/manager.rs
+@@ -78,6 +78,10 @@
+     }
+ 
+     #[allow(dead_code)]
++    pub fn remove_bitmap(&mut self, bitmap_ref: BitmapRef) {
++        self.bitmaps.remove(&bitmap_ref);
++    }
++
+     pub fn get_bitmap(&self, bitmap_ref: BitmapRef) -> Option<&Bitmap> {
+         self.bitmaps.get(&bitmap_ref)
+     }
+--- a/vm-rust/src/player/cast_member.rs
++++ b/vm-rust/src/player/cast_member.rs
+@@ -17,7 +17,7 @@
+     ScriptError,
+ };
+ use crate::director::{
+-    chunks::{cast_member::CastMemberDef, score::{ScoreChunk, ScoreChunkHeader, ScoreFrameData}, xmedia::PfrFont, xmedia::XMediaChunk, sound::SoundChunk, Chunk, cast_member::CastMemberChunk},
++    chunks::{cast_member::CastMemberDef, score::{ScoreChunk, ScoreChunkHeader, ScoreFrameData}, xmedia::XMediaChunk, sound::SoundChunk, Chunk, cast_member::CastMemberChunk},
+     enums::{
+         BitmapInfo, FilmLoopInfo, FontInfo, MemberType, ScriptType, ShapeInfo, Shockwave3dInfo, TextMemberData, SoundInfo, FieldInfo, TextInfo,
+     },
+@@ -225,16 +225,6 @@
+     pub member_script_ref: Option<CastMemberRef>,
+ }
+ 
+-pub struct PfrBitmap {
+-    pub bitmap_ref: BitmapRef,
+-    pub char_width: u16,
+-    pub char_height: u16,
+-    pub grid_columns: u8,
+-    pub grid_rows: u8,
+-    pub char_widths: Option<Vec<u16>>,
+-    pub first_char: u8,
+-}
+-
+ impl CastMember {
+     pub fn new(number: u32, member_type: CastMemberType) -> CastMember {
+         CastMember {
+@@ -2030,8 +2020,6 @@
+     pub char_widths: Option<Vec<u16>>,
+     pub first_char_num: Option<u8>,
+     pub alignment: TextAlignment,
+-    pub pfr_parsed: Option<crate::director::chunks::pfr1::types::Pfr1ParsedFont>,
+-    pub pfr_data: Option<Vec<u8>>,
+ }
+ 
+ /// The physics of a three-dimensional movie, Havok's or PhysX's. There is none here, and a script that uses it is told so.
+@@ -2959,25 +2947,16 @@
+         None
+     }
+ 
+-    fn extract_pfr(member_def: &CastMemberDef) -> Option<PfrFont> {
+-        member_def.children.iter()
+-            .find_map(|c| match c {
+-                Some(Chunk::XMedia(x)) if x.is_pfr_font() => x.parse_pfr_font(),
+-                _ => None
+-            })
++    /// Whether the member is a font that the movie brings
++    fn has_pfr(member_def: &CastMemberDef) -> bool {
++        member_def.children.iter().any(|c| matches!(c, Some(Chunk::XMedia(x)) if x.is_pfr_font()))
+     }
+ 
+-    fn resolve_font_name(chunk: &CastMemberChunk, pfr: &Option<PfrFont>, number: u32) -> String {
++    fn resolve_font_name(chunk: &CastMemberChunk, number: u32) -> String {
+         if let Some(name) = chunk.member_info.as_ref().map(|i| i.name.clone()).filter(|n| !n.is_empty()) {
+             return name;
+         }
+ 
+-        if let Some(pfr) = pfr {
+-            if !pfr.font_name.is_empty() {
+-                return pfr.font_name.clone();
+-            }
+-        }
+-
+         if let Some(info) = chunk.specific_data.font_info() {
+             if !info.name.is_empty() {
+                 return info.name.clone();
+@@ -3736,7 +3715,7 @@
+             }
+ 
+             // 4) Check if this is a real PFR font or just text content
+-            let has_pfr = Self::extract_pfr(member_def).is_some();
++            let has_pfr = Self::has_pfr(member_def);
+             if has_pfr {
+                 debug!("Detected as PFR font");
+                 return Some(Self::parse_xmedia_font(member_def, number, chunk, xm, bitmap_manager));
+@@ -3833,11 +3812,11 @@
+         xm: &XMediaChunk,
+         bitmap_manager: &mut BitmapManager,
+     ) -> CastMember {
+-        let pfr = Self::extract_pfr(member_def);
++        let pfr = Self::has_pfr(member_def);
+ 
+         // Extract preview text using proper XMED parser.
+         // PFR fonts don't have preview text.
+-        let preview_text = if pfr.is_some() {
++        let preview_text = if pfr {
+             String::new()
+         } else {
+             xm.parse_styled_text()
+@@ -3846,7 +3825,7 @@
+                 .unwrap_or_default()
+         };
+         let preview_font_name = Self::scan_font_name_from_xmedia(xm);
+-        let font_name = Self::resolve_font_name(chunk, &pfr, number);
++        let font_name = Self::resolve_font_name(chunk, number);
+ 
+         let info_and_bitmap = Self::build_font_info_and_bitmap(
+             pfr,
+@@ -3855,7 +3834,7 @@
+             bitmap_manager,
+         );
+ 
+-        let (font_info, bitmap_ref, char_w, char_h, gc, gr, char_widths, first_char, pfr_parsed, pfr_data) = info_and_bitmap;
++        let (font_info, bitmap_ref, char_w, char_h, gc, gr, char_widths, first_char) = info_and_bitmap;
+ 
+         let member_name = chunk
+             .member_info
+@@ -3867,11 +3846,11 @@
+             "FontMember #{} name='{}' font_name='{}' preview_text='{}' preview_font_name={:?} \
+              fixed_line_space=14 top_spacing=0 char_width={:?} char_height={:?} \
+              grid_columns={:?} grid_rows={:?} first_char_num={:?} char_widths_len={} \
+-             bitmap_ref={:?} pfr_parsed={} pfr_data_len={}",
++             bitmap_ref={:?}",
+             number, member_name, font_name, preview_text, preview_font_name,
+             char_w, char_h, gc, gr, first_char,
+             char_widths.as_ref().map_or(0, |v| v.len()),
+-            bitmap_ref, pfr_parsed.is_some(), pfr_data.as_ref().map_or(0, |d| d.len()),
++            bitmap_ref,
+         );
+ 
+         CastMember {
+@@ -3893,8 +3872,6 @@
+                 char_widths,
+                 first_char_num: first_char,
+                 alignment: TextAlignment::Left,
+-                pfr_parsed,
+-                pfr_data,
+             }),
+             color: ColorRef::PaletteIndex(255),
+             bg_color: ColorRef::PaletteIndex(0),
+@@ -4333,7 +4310,7 @@
+     }
+ 
+     fn build_font_info_and_bitmap(
+-        pfr: Option<PfrFont>,
++        pfr: bool,
+         chunk: &CastMemberChunk,
+         default_name: &str,
+         bitmap_manager: &mut BitmapManager,
+@@ -4346,12 +4323,10 @@
+         Option<u8>, // grid rows
+         Option<Vec<u16>>, // char widths
+         Option<u8>, // first_char_num
+-        Option<crate::director::chunks::pfr1::types::Pfr1ParsedFont>,
+-        Option<Vec<u8>>,
+         ) {
+         let specific_bytes = chunk.specific_data_raw.clone();
+ 
+-        if let Some(pfr) = pfr {
++        if pfr {
+             let requested_size = chunk
+                 .specific_data
+                 .font_info()
+@@ -4365,21 +4340,19 @@
+ 
+             debug!(
+                 "[font.load] font='{}' FontInfo.size={} target_height={}",
+-                if pfr.font_name.is_empty() { default_name } else { &pfr.font_name },
++                default_name,
+                 requested_size, target_height
+             );
+ 
+-            let bmp = Self::render_pfr_to_bitmap(&pfr, bitmap_manager, target_height);
++            let Some(bmp) = crate::host::draw_font(bitmap_manager, default_name, target_height as u16, 0) else {
++                return (FontInfo::minimal(default_name), None, None, None, None, None, None, None);
++            };
+ 
+             let info = FontInfo {
+                 font_id: 0,
+                 size: target_height as u16,
+                 style: 0,
+-                name: if pfr.font_name.is_empty() {
+-                    default_name.to_string()
+-                } else {
+-                    pfr.font_name.clone()
+-                }
++                name: default_name.to_string(),
+             };
+ 
+             debug!("Rendered PFR: {:?}", info);
+@@ -4392,9 +4365,7 @@
+                 Some(bmp.grid_columns),
+                 Some(bmp.grid_rows),
+                 bmp.char_widths,
+-                Some(bmp.first_char),
+-                Some(pfr.parsed.clone()),
+-                Some(pfr.raw_data.clone()),
++                Some(bmp.first_char_num),
+             );
+         }
+ 
+@@ -4405,11 +4376,11 @@
+                 .map(|fi| fi.clone().with_default_name(default_name))
+                 .unwrap_or_else(|| FontInfo::minimal(default_name));
+ 
+-            return (info, None, None, None, None, None, None, None, None, None);
++            return (info, None, None, None, None, None, None, None);
+         }
+ 
+         // fallback
+-        (FontInfo::minimal(default_name), None, None, None, None, None, None, None, None, None)
++        (FontInfo::minimal(default_name), None, None, None, None, None, None, None)
+     }
+ 
+     pub fn get_script_id(&self) -> Option<u32> {
+--- a/vm-rust/src/player/font/mod.rs
++++ b/vm-rust/src/player/font/mod.rs
+@@ -56,7 +56,8 @@
+     pub font_counter: FontRef,
+     pub font_cache: HashMap<String, Rc<BitmapFont>>, // Cache for loaded fonts by name
+     pub font_by_id: HashMap<u16, FontRef>,           // Map font_id to FontRef
+-    pub default_pfr_data: HashMap<String, &'static [u8]>, // Embedded default PFR fonts
++    /// The fonts drawn for a size, the oldest first: their keys, and how large their pictures are
++    drawn: std::collections::VecDeque<(String, usize)>,
+     pub pfr_enabled: bool,
+ }
+ 
+@@ -242,6 +243,28 @@
+                 }
+             }
+         }
++        // The font a movie brings is drawn from one like it, whose name and style its member says
++        let member = best.and_then(|(cast, member, _)| cast_manager.casts.iter().find(|c| c.number == cast)?.members.get(&member));
++        let (name, style) = match member.map(|m| (&m.name, &m.member_type)) {
++            Some((name, CastMemberType::Font(font))) if !name.is_empty() => (name.as_str(), font.font_info.style),
++            _ => (font_name, 0),
++        };
++        let key = format!("{}_{}_{}", font_name_lc, requested_size, requested_style);
++        let font = Rc::new(crate::host::draw_font(bitmap_manager, name, requested_size, style)?);
++        let large = bitmap_manager.get_bitmap(font.bitmap_ref).map_or(0, |b| b.data.len());
++        // (a text that grows has another size in each frame)
++        const MOST: usize = 64 << 20;
++        while self.drawn.iter().map(|(_, large)| large).sum::<usize>() + large > MOST {
++            let Some((key, _)) = self.drawn.pop_front() else { break };
++            if let Some(old) = self.font_cache.remove(&key) {
++                bitmap_manager.remove_bitmap(old.bitmap_ref);
++            }
++        }
++        self.drawn.push_back((key.clone(), large));
++        self.font_cache.insert(key, Rc::clone(&font));
++        Some(font)
++    }
++
+     pub fn new() -> FontManager {
+         return FontManager {
+             fonts: FxHashMap::default(),
+@@ -249,7 +272,7 @@
+             font_counter: 0,
+             font_cache: HashMap::new(),
+             font_by_id: HashMap::new(),
+-            default_pfr_data: HashMap::new(),
++            drawn: Default::default(),
+             pfr_enabled: true,
+         };
+     }
+@@ -542,6 +565,8 @@
+         self.font_cache.get(&key).map(|v| &**v)
+     }
+ 
++}
++
+ pub async fn player_load_system_font(path: &str) {
+     let window = web_sys::window().unwrap();
+     let result = JsFuture::from(window.fetch_with_str(path)).await;
+@@ -816,8 +841,7 @@
+ /// descenders off `y p q j` in every Habbo chat bubble: Volter-9 scans
+ /// `cap_top = 1, desc_bottom = 9`, so the bubble's auto-leading text member was
+ /// sized 9 for ink that reaches row 9 inclusive. This is the same rule the
+-/// outline path uses (`pfr_outline_auto_line_height`, ascender − descender) —
+-/// both span the line box, not the ink.
++/// outline of a font has (ascender − descender): both span the line box, not the ink.
+ ///
+ /// Still well under the padded cell, so Habbo v31's catalogue text keeps its
+ /// ~10 px lines rather than the 25 px `char_height - 1` produced.
+--- a/vm-rust/src/player/handlers/datum_handlers/cast_member/shockwave3d.rs
++++ b/vm-rust/src/player/handlers/datum_handlers/cast_member/shockwave3d.rs
+@@ -538,33 +538,9 @@
+         };
+         let spans = Self::build_fallback_text_spans(&text_content, &font_name, font_size, &spans);
+ 
+-        // Look up PFR glyph outlines from font cast members
+-        let glyph_data = {
+-            let mut result = None;
+-            for cast_lib in &player.movie.cast_manager.casts {
+-                for member in cast_lib.members.values() {
+-                    if let CastMemberType::Font(font_member) = &member.member_type {
+-                        if font_member.font_info.name.eq_ignore_ascii_case(&font_name) {
+-                            if let Some(ref pfr) = font_member.pfr_parsed {
+-                                result = Some((
+-                                    pfr.glyphs.clone(),
+-                                    pfr.physical_font.outline_resolution,
+-                                ));
+-                                break;
+-                            }
+-                        }
+-                    }
+-                }
+-                if result.is_some() { break; }
+-            }
+-            result
+-        };
+-
+-        let has_pfr = glyph_data.is_some();
+-
+         log(&format!(
+-            "[Text3D] text='{}' font='{}' size={} has_pfr={} spans={} w={} h={} tex_member={:?}",
+-            text_content, font_name, font_size, has_pfr, spans.len(), tw, th, tex_member_name
++            "[Text3D] text='{}' font='{}' size={} spans={} w={} h={} tex_member={:?}",
++            text_content, font_name, font_size, spans.len(), tw, th, tex_member_name
+         ));
+ 
+         let texture_bitmap: Option<(u32, u32, Vec<u8>)> = if let Some(ref tex_name) = tex_member_name {
+@@ -608,7 +584,7 @@
+             None
+         };
+ 
+-        let glyph_bitmap: Option<(u32, u32, Vec<u8>)> = if !has_pfr && !spans.is_empty() {
++        let glyph_bitmap: Option<(u32, u32, Vec<u8>)> = if !spans.is_empty() {
+             let source = Text3dSource {
+                 spans: spans.clone(),
+                 font_size,
+@@ -642,22 +618,7 @@
+                 };
+ 
+                 // Add mesh to the scene
+-                if let Some((glyphs, outline_res)) = glyph_data {
+-                    let bevel_depth = w3d_member.text3d_state.as_ref().map(|s| s.bevel_depth).unwrap_or(1.0);
+-                    let bevel_type = w3d_member.text3d_state.as_ref().map(|s| s.bevel_type).unwrap_or(1);
+-                    let smoothness = w3d_member.text3d_state.as_ref().map(|s| s.smoothness).unwrap_or(10);
+-                    let display_face = w3d_member.text3d_state.as_ref().map(|s| s.display_face).unwrap_or(-1);
+-                    let mesh = crate::director::chunks::w3d::primitives::extrude_text_to_mesh(
+-                        &text_content, &glyphs, outline_res, font_size as f32, depth,
+-                        bevel_type, bevel_depth, smoothness, display_face,
+-                    );
+-                    if !mesh.positions.is_empty() {
+-                        if let Some(scene) = w3d_member.scene_mut() {
+-                            scene.clod_meshes.insert(Symbol::builtin(BuiltInSymbol::Text), vec![mesh]);
+-                            scene.mesh_content_version += 1;
+-                        }
+-                    }
+-                } else if let Some((bw, bh, rgba)) = glyph_bitmap {
++                if let Some((bw, bh, rgba)) = glyph_bitmap {
+                     let bevel_depth = w3d_member.text3d_state.as_ref().map(|s| s.bevel_depth).unwrap_or(1.0);
+                     let bevel_type = w3d_member.text3d_state.as_ref().map(|s| s.bevel_type).unwrap_or(0);
+                     let smoothness = w3d_member.text3d_state.as_ref().map(|s| s.smoothness).unwrap_or(10);
+@@ -730,7 +691,7 @@
+                     top_spacing: ts,
+                     bottom_spacing: bs,
+                     tab_stops: tab_stops.clone(),
+-                    native_alpha_mesh: !has_pfr,
++                    native_alpha_mesh: true,
+                 });
+                 member.member_type = CastMemberType::Shockwave3d(w3d_member);
+             }
+--- a/vm-rust/src/player/handlers/datum_handlers/cast_member/text.rs
++++ b/vm-rust/src/player/handlers/datum_handlers/cast_member/text.rs
+@@ -10,7 +10,7 @@
+             bitmap::{Bitmap, PaletteRef, get_system_default_palette},
+             drawing::CopyPixelsParams,
+         }, cast_lib::CastMemberRef, font::{DrawTextParams, GlyphPreference, get_glyph_preference, get_text_index_at_pos, measure_text, measure_text_wrapped}, handlers::datum_handlers::{
+-            cast_member::font::{FontMemberHandlers, HtmlParser, HtmlStyle, OutlineCharStyle, StyledSpan, TextAlignment},
++            cast_member::font::{FontMemberHandlers, HtmlParser, HtmlStyle, StyledSpan, TextAlignment},
+             cast_member_ref::borrow_member_mut, string_chunk::StringChunkUtils,
+         }, symbols::{builtin::BuiltInSymbol, symbol::Symbol}
+     },
+@@ -664,13 +664,11 @@
+                     let line_h = if text_data.fixed_line_space > 0 {
+                         text_data.fixed_line_space
+                     } else {
+-                        crate::player::font::outline_auto_line_height_for_font(
+-                            player, &text_data.font, nominal,
+-                        ).unwrap_or_else(|| crate::player::font::pfr_auto_line_height(
++                        crate::player::font::pfr_auto_line_height(
+                             &font,
+                             player.bitmap_manager.get_bitmap(font.bitmap_ref),
+                             nominal,
+-                        ))
++                        )
+                     };
+                     // Match the renderer's per-line advance at font.rs:921 —
+                     // it adds top_spacing AND bottom_spacing to the line step
+@@ -875,13 +873,11 @@
+                         let line_h = if text_data.fixed_line_space > 0 {
+                             text_data.fixed_line_space
+                         } else {
+-                            crate::player::font::outline_auto_line_height_for_font(
+-                                player, &text_data.font, nominal,
+-                            ).unwrap_or_else(|| crate::player::font::pfr_auto_line_height(
++                            crate::player::font::pfr_auto_line_height(
+                                 &font,
+                                 player.bitmap_manager.get_bitmap(font.bitmap_ref),
+                                 nominal,
+-                            ))
++                            )
+                         };
+                         // See `.rect` getter for rationale on folding
+                         // top_spacing + bottom_spacing into line_step.
+@@ -1404,13 +1400,11 @@
+                     let line_h = if text_data.fixed_line_space > 0 {
+                         text_data.fixed_line_space
+                     } else {
+-                        crate::player::font::outline_auto_line_height_for_font(
+-                            player, &text_data.font, nominal,
+-                        ).unwrap_or_else(|| crate::player::font::pfr_auto_line_height(
++                        crate::player::font::pfr_auto_line_height(
+                             &font,
+                             player.bitmap_manager.get_bitmap(font.bitmap_ref),
+                             nominal,
+-                        ))
++                        )
+                     };
+                     // See `.rect` getter for rationale on folding
+                     // top_spacing + bottom_spacing into line_step.
+@@ -1525,11 +1519,6 @@
+                     }
+                 };
+ 
+-                // Set when the PFR outline compositor handled this member, so
+-                // the binary anti-alias threshold below is skipped — outline
+-                // output is already crisp anti-aliased text matching Shockwave,
+-                // and binarizing it would shred the thin strokes.
+-                let mut rendered_via_outline = false;
+ 
+                 if use_native && !is_pfr_font {
+                     // Native Canvas2D rendering for standard fonts
+@@ -1614,7 +1603,6 @@
+                         warn!("[text.image] Native render error: {:?}", e);
+                     }
+                 } else {
+-                    if !rendered_via_outline {
+                     // Bitmap glyph rendering using PFR rasterizer font
+                     let font_bitmap = player
+                         .bitmap_manager
+@@ -1722,11 +1710,9 @@
+                         };
+                         // Same rule as the measure pass above, so the atlas path
+                         // can't drift from the box it was given.
+-                        (crate::player::font::outline_auto_line_height_for_font(
+-                            player, &text_data.font, nominal,
+-                        ).unwrap_or_else(|| crate::player::font::pfr_auto_line_height(
++                        (crate::player::font::pfr_auto_line_height(
+                             &font, Some(font_bitmap), nominal,
+-                        )) as i32).max(1)
++                        ) as i32).max(1)
+                     };
+ 
+                     // Get char_spacing from styled spans (XMED data)
+@@ -1903,7 +1889,7 @@
+                             // Use tight copy for PFR fonts when cell width is much larger
+                             // than character advance, to prevent transparent cell areas from
+                             // overlapping and erasing adjacent characters.
+-                            let use_tight = is_pfr_font && (font.char_width as i32) > (adv * 2).max(16);
++                            let use_tight = false;
+                             let ch_params = CopyPixelsParams {
+                                 blend: params.blend,
+                                 ink: params.ink,
+@@ -2045,7 +2031,6 @@
+                         y += line_step;
+                         char_offset += line.chars().count() + 1; // +1 for the line break
+                     }
+-                    } // end !rendered_via_outline (atlas-copy fallback)
+ 
+                 } // end bitmap glyph else branch
+ 
+@@ -2058,7 +2043,7 @@
+                 // AA explicitly (see cataloglist script line 85) and expects
+                 // sharp text — without the threshold the catalog list looks
+                 // washed out compared to Shockwave.
+-                if !text_data.anti_alias && bitmap.bit_depth == 32 && !rendered_via_outline {
++                if !text_data.anti_alias && bitmap.bit_depth == 32 {
+                     // Director with `anti_alias=false` rasterises text as 1-bit
+                     // — no coverage to threshold. Our pipeline renders via
+                     // Canvas2D (always AA) and then thresholds the alpha to
+--- a/vm-rust/src/rendering_gpu/webgl2/mod.rs
++++ b/vm-rust/src/rendering_gpu/webgl2/mod.rs
+@@ -6537,7 +6537,8 @@
+                             }
+                         }
+ 
+-                        let use_tight_pfr = is_pfr_font && (font.char_width as i32) > (adv * 2).max(16);
++                        // (each letter is where it belongs in its cell)
++                        let use_tight_pfr = false;
+                         if DEBUG_WEBGL2_TEXT && is_pfr_font {
+                             if glyph_code >= font.first_char_num {
+                                 let char_index = (glyph_code - font.first_char_num) as usize;
+--- a/vm-rust/src/rendering.rs
++++ b/vm-rust/src/rendering.rs
+@@ -344,16 +344,18 @@
+ pub(crate) fn get_or_load_font(
+     font_manager: &mut FontManager,
+     cast_manager: &CastManager,
++    bitmap_manager: &mut crate::player::bitmap::manager::BitmapManager,
+     font_name: &str,
+     font_size: Option<u16>,
+     font_style: Option<u8>,
+ ) -> Option<Rc<BitmapFont>> {
+-    return get_or_load_font_with_id(font_manager, cast_manager, font_name, font_size, font_style, None);
++    return get_or_load_font_with_id(font_manager, cast_manager, bitmap_manager, font_name, font_size, font_style, None);
+ }
+ 
+ pub(crate) fn get_or_load_font_with_id(
+     font_manager: &mut FontManager,
+     cast_manager: &CastManager,
++    bitmap_manager: &mut crate::player::bitmap::manager::BitmapManager,
+     font_name: &str,
+     font_size: Option<u16>,
+     font_style: Option<u8>,
+@@ -368,6 +370,10 @@
+         return font_manager.get_system_font();
+     }
+ 
++    if let Some(font) = font_manager.get_font_with_cast_and_bitmap(font_name, cast_manager, bitmap_manager, font_size, font_style) {
++        return Some(font);
++    }
++
+     let cache_key = format!(
+         "{}_{}_{}",
+         font_name,
+@@ -1527,6 +1533,7 @@
+                 let font_opt = get_or_load_font_with_id(
+                     &mut player.font_manager,
+                     &player.movie.cast_manager,
++                    &mut player.bitmap_manager,
+                     &field_member.font,
+                     Some(field_member.font_size),
+                     None,
+@@ -1589,6 +1596,7 @@
+                 let mut font_opt = get_or_load_font(
+                     &mut player.font_manager,
+                     &player.movie.cast_manager,
++                    &mut player.bitmap_manager,
+                     &font_name,
+                     Some(font_size),
+                     font_style,
+@@ -1597,6 +1605,7 @@
+                     font_opt = get_or_load_font(
+                         &mut player.font_manager,
+                         &player.movie.cast_manager,
++                        &mut player.bitmap_manager,
+                         &font_name,
+                         Some(font_size),
+                         None,
+@@ -1606,6 +1615,7 @@
+                     font_opt = get_or_load_font(
+                         &mut player.font_manager,
+                         &player.movie.cast_manager,
++                        &mut player.bitmap_manager,
+                         &font_name,
+                         None,
+                         None,
+@@ -2293,6 +2303,7 @@
+                 let font_opt = get_or_load_font_with_id(
+                     &mut player.font_manager,
+                     &player.movie.cast_manager,
++                    &mut player.bitmap_manager,
+                     &field_member.font,
+                     Some(field_member.font_size),
+                     None,
+@@ -2494,6 +2505,7 @@
+                 let font_opt = get_or_load_font_with_id(
+                     &mut player.font_manager,
+                     &player.movie.cast_manager,
++                    &mut player.bitmap_manager,
+                     &field.font,
+                     Some(field.font_size),
+                     None,
+@@ -2769,6 +2781,7 @@
+                 let mut font_opt = get_or_load_font(
+                     &mut player.font_manager,
+                     &player.movie.cast_manager,
++                    &mut player.bitmap_manager,
+                     &font_name,
+                     Some(font_size),
+                     font_style,
+@@ -2782,6 +2795,7 @@
+                     font_opt = get_or_load_font(
+                         &mut player.font_manager,
+                         &player.movie.cast_manager,
++                        &mut player.bitmap_manager,
+                         &font_name,
+                         Some(font_size),
+                         None,
+@@ -2796,6 +2810,7 @@
+                     font_opt = get_or_load_font(
+                         &mut player.font_manager,
+                         &player.movie.cast_manager,
++                        &mut player.bitmap_manager,
+                         &font_name,
+                         None,
+                         None,

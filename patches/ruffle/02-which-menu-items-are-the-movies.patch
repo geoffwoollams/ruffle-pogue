@@ -1,0 +1,24 @@
+A host can tell the movie's own items of the context menu from the player's.
+
+--- a/core/src/player.rs
++++ b/core/src/player.rs
+@@ -763,6 +763,19 @@
+         })
+     }
+ 
++    /// Whether an item of the context menu prepared last is one of the movie's own.
++    pub fn is_custom_menu_item(&mut self, index: usize) -> bool {
++        self.mutate_with_update_context(|context| {
++            context.current_context_menu.as_ref().is_some_and(|menu| {
++                index < menu.info().len()
++                    && matches!(
++                        menu.callback(index),
++                        ContextMenuCallback::Avm1 { .. } | ContextMenuCallback::Avm2 { .. }
++                    )
++            })
++        })
++    }
++
+     pub fn clear_custom_menu_items(&mut self) {
+         self.enter_arena_mut(|_, gc_root, _| {
+             gc_root.current_context_menu = None;

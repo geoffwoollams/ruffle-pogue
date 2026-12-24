@@ -1,0 +1,33 @@
+A handler that calls itself without end is a mistake in the script and ends like one, and the movie goes on. It ended the player.
+
+--- a/vm-rust/src/player/mod.rs
++++ b/vm-rust/src/player/mod.rs
+@@ -3786,8 +3786,12 @@
+         out
+     }
+ 
++    fn is_out_of_scopes(&self) -> bool {
++        (self.scope_count + 1) as usize >= MAX_STACK_SIZE
++    }
++
+     pub fn push_scope(&mut self) -> ScopeRef {
+-        if (self.scope_count + 1) as usize >= MAX_STACK_SIZE {
++        if self.is_out_of_scopes() {
+             // Try to get some context about what's on the stack
+             let mut stack_trace = String::from("Stack overflow detected - this is likely due to infinite recursion in the movie's Lingo scripts.\n");
+             stack_trace.push_str(&self.format_scope_stack(5, 25));
+@@ -4602,6 +4606,14 @@
+         } else { false }
+     });
+ 
++    // A handler that calls itself for ever is a mistake in the script, like any other
++    reserve_player_ref(|player| {
++        if player.is_out_of_scopes() {
++            return Err(ScriptError::new(format!("Stack overflow. {}", player.format_scope_stack(5, 5))));
++        }
++        Ok(())
++    })?;
++
+     reserve_player_mut(|player| {
+         player.handler_stack_depth += 1;
+         if is_frame_script { player.in_frame_script = true; }

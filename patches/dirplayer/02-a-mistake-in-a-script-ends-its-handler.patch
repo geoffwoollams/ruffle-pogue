@@ -1,0 +1,13 @@
+A mistake in a script ends the handler it is in, and those that called it, and the movie goes on: it was stopped for good.
+
+--- a/vm-rust/src/player/mod.rs
++++ b/vm-rust/src/player/mod.rs
+@@ -3725,7 +3725,7 @@
+         // intact at this point, so dump them.
+         crate::console_error!("{}", self.format_scope_stack(5, 25));
+         warn!("[!!] play failed with error: {}", err.message);
+-        self.stop();
++        // The handlers it was in have ended with it. The movie goes on, as it does in Shockwave
+ 
+         // Dispatch debug update with full call stack (scopes are preserved on error)
+         JsApi::dispatch_debug_update(self);

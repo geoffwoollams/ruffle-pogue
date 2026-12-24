@@ -1,0 +1,30 @@
+What a script sets the stageColor to is drawn, and is what it reads: only the stage's bgColor was.
+
+--- a/vm-rust/src/player/mod.rs
++++ b/vm-rust/src/player/mod.rs
+@@ -3531,7 +3531,10 @@
+             BuiltInSymbol::Key => Ok(Datum::String(self.keyboard_manager.key())),
+             BuiltInSymbol::KeyPressed => Ok(Datum::String(self.keyboard_manager.key_pressed())),
+             BuiltInSymbol::KeyCode => Ok(Datum::Int(self.keyboard_manager.key_code() as i32)),
+-            BuiltInSymbol::StageColor => Ok(Datum::Int(0)),
++            BuiltInSymbol::StageColor => Ok(match &self.bg_color {
++                ColorRef::PaletteIndex(index) => Datum::Int(*index as i32),
++                color => Datum::ColorRef(color.clone()),
++            }),
+             BuiltInSymbol::DoubleClick => Ok(datum_bool(self.is_double_click)),
+             BuiltInSymbol::LastClick | BuiltInSymbol::LastEvent | BuiltInSymbol::LastKey | BuiltInSymbol::LastRoll => {
+                 Ok(Datum::Int(get_elapsed_ticks(self.start_time)))
+@@ -3585,6 +3588,13 @@
+ 
+     pub(crate) fn set_movie_prop(&mut self, prop: Symbol, value: Datum) -> Result<(), ScriptError> {
+         match prop.into_builtin() {
++            Some(BuiltInSymbol::StageColor) => {
++                self.movie.set_prop(prop, value, &self.allocator)?;
++                // which is what is drawn with
++                self.bg_color = self.movie.stage_color_ref.clone();
++                self.stage_dirty = true;
++                Ok(())
++            }
+             // LeechProtectionRemovalHelp `forceTheExitLock` — "force", not
+             // "set": the write is swallowed so a leech check that re-asserts
+             // `the exitLock` before testing it can't undo the fake. Director

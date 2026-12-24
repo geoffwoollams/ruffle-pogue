@@ -1,0 +1,75 @@
+# Whose source is in upstream/, which is built from, with patches/ over copies of ruffle's and dirplayer's: a name, where from, and the
+# commit. Under each is what was left out of it, in .gitignore's way of writing: what isn't built or isn't wanted here. .git* is left out of all of them, as
+# those files would steer this repository's git.
+# scripts/update-source.sh writes the folder from this file, and the commits here.
+ruffle https://github.com/ruffle-rs/ruffle.git a2040c9aea45a91f73cfef708bf5f8a9b74446a4
+    # the player itself, without the programs around it
+    /*
+    !/Cargo.toml
+    !/LICENSE.md
+    !/README.md
+    !/core/
+    !/flv/
+    !/render/
+    !/swf/
+    !/tools/
+    !/video/
+    !/wstr/
+    /core/assets/update-font.sh
+    /render/canvas/
+    /render/webgl/
+    /render/naga-agal/agal-helper/
+    /render/naga-agal/tests/
+    /render/pixel_bender/assembly_tests/
+    /swf/tests/
+    /tools/*
+    !/tools/asc/
+    # a compiler already built; docker/Dockerfile brings it
+    *.jar
+    /video/external/
+dirplayer https://github.com/igorlira/dirplayer-rs.git 68376fbb4494a6bbad4c70081ecdcb99814a74c9
+    # the player itself, without the page and the programs around it
+    /*
+    !/LICENSE
+    !/README.md
+    !/vm-rust/
+    !/xtra-sdk/
+    /vm-rust/README.md
+    /vm-rust/.*
+    /vm-rust/tests/
+    /vm-rust/tools/
+    # the physics of three-dimensional games, and its parts of cast_member.rs and cast_member_ref.rs, which
+    # scripts/update-source.sh takes out
+    /vm-rust/src/player/handlers/datum_handlers/cast_member/havok*.rs
+    /vm-rust/src/player/handlers/datum_handlers/cast_member/hke_parser.rs
+    /vm-rust/src/player/handlers/datum_handlers/cast_member/physx*.rs
+    /vm-rust/src/player/handlers/datum_handlers/havok_object.rs
+    /vm-rust/src/player/handlers/datum_handlers/physx_object.rs
+    # fonts inside a movie. scripts/update-source.sh also takes what reads and draws them out of cast_member.rs, xmedia.rs, w3d/primitives.rs,
+    # font/mod.rs, and font.rs and text.rs in cast_member/
+    /vm-rust/src/director/chunks/pfr1/
+SDL3 https://github.com/libsdl-org/SDL.git 147a8ee32dbf9ac02f3794964490687b6bbda1bc
+    /*.md
+    !/README.md
+    !/CREDITS.md
+    /VisualC/
+    /VisualC-GDK/
+    /Xcode/
+    /android-project/
+    /docs/
+    /examples/
+    /test/
+    /src/hidapi/documentation/
+    /src/hidapi/testgui/
+# The crates src/Cargo.lock names, as cargo vendor writes them. Those that are for other systems have only their Cargo.toml and licences,
+# which Cargo asks for all the same, with empty files for their source. The others are without their tests, examples, documents and programs
+# already built. Cargo's list of checksums is empty in all (scripts/thin-crates.py).
+crates https://crates.io src/Cargo.lock
+pogue-overlay https://github.com/geoffwoollams/pogue-overlay.git 2240568775fd846048b4ee873a9d3128fc6dd491
+    # not built
+    /core/examples/
+    /demo/
+    /docker/
+    /docs/
+    /scripts/
+    /tests/

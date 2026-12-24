@@ -1,0 +1,85 @@
+A text is written in where its sprite is editable, in the Score or by the editable of sprite: only its member's own editable counted.
+
+--- a/vm-rust/src/player/keyboard_events.rs
++++ b/vm-rust/src/player/keyboard_events.rs
+@@ -35,7 +35,8 @@
+             Some(CastMemberType::Text(t)) => t.info.as_ref().map_or(false, |i| i.editable),
+             _ => false,
+         };
+-        if editable {
++        let has_text = matches!(member.map(|m| &m.member_type), Some(CastMemberType::Field(_) | CastMemberType::Text(_)));
++        if editable || has_text && sprite.is_some_and(|s| s.editable) {
+             return sprite_id;
+         }
+     }
+@@ -48,12 +49,14 @@
+         return false;
+     }
+     let sprite = player.movie.score.get_sprite(player.keyboard_focus_sprite as i16);
++    // The sprite can be editable where its member isn't: in the Score, or by `the editable of sprite`
++    let sprite_editable = sprite.is_some_and(|s| s.editable);
+     let member = sprite
+         .and_then(|s| s.member.clone())
+         .and_then(|r| player.movie.cast_manager.find_member_by_ref(&r));
+     match member.map(|m| &m.member_type) {
+-        Some(CastMemberType::Field(f)) => f.editable,
+-        Some(CastMemberType::Text(t)) => t.info.as_ref().map_or(false, |i| i.editable),
++        Some(CastMemberType::Field(f)) => f.editable || sprite_editable,
++        Some(CastMemberType::Text(t)) => sprite_editable || t.info.as_ref().map_or(false, |i| i.editable),
+         _ => false,
+     }
+ }
+@@ -702,7 +705,7 @@
+             let Some(member) = member else { return };
+ 
+             match &mut member.member_type {
+-                CastMemberType::Field(field) if field.editable => {
++                CastMemberType::Field(field) => {
+                     apply_text_edit(
+                         &mut field.text,
+                         &mut field.sel_start,
+@@ -715,9 +718,7 @@
+                     player.text_selection_start = field.sel_start.max(0) as u16;
+                     player.text_selection_end = field.sel_end.max(0) as u16;
+                 }
+-                CastMemberType::Text(text_member)
+-                    if text_member.info.as_ref().map_or(false, |i| i.editable) =>
+-                {
++                CastMemberType::Text(text_member) => {
+                     apply_text_edit(
+                         &mut text_member.text,
+                         &mut text_member.sel_start,
+--- a/vm-rust/src/player/score.rs
++++ b/vm-rust/src/player/score.rs
+@@ -1006,6 +1006,7 @@
+                 sprite.skew = data.skew as f64;
+                 sprite.rotation = data.rotation as f64;
+                 sprite.moveable = data.moveable;
++                sprite.editable = data.editable;
+                 sprite.trails = data.trails;
+                 // Score "stretch" flag (sprite ink byte bit 0x80): authoritative
+                 // signal for whether the sprite was resized off its member's
+@@ -1271,6 +1272,7 @@
+                 sprite.skew = data.skew as f64;
+                 sprite.rotation = data.rotation as f64;
+                 sprite.moveable = data.moveable;
++                sprite.editable = data.editable;
+                 sprite.trails = data.trails;
+                 // Score "stretch" flag (sprite ink byte bit 0x80): authoritative
+                 // signal for whether the sprite was resized off its member's
+@@ -1396,6 +1398,7 @@
+                     sprite.skew = data.skew as f64;
+                     sprite.rotation = data.rotation as f64;
+                     sprite.moveable = data.moveable;
++                    sprite.editable = data.editable;
+                     sprite.trails = data.trails;
+                     sprite.stretch = data.stretch as i32;
+                     sprite.ink = (data.ink & 0x7F) as i32;
+@@ -2620,6 +2623,7 @@
+             sprite.skew = data.skew as f64;
+             sprite.rotation = data.rotation as f64;
+             sprite.moveable = data.moveable;
++            sprite.editable = data.editable;
+             sprite.trails = data.trails;
+             sprite.stretch = data.stretch as i32;
+ 

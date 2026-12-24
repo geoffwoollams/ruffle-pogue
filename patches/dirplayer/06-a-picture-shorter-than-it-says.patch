@@ -1,0 +1,32 @@
+A picture of 16 bits whose rows are said to be shorter than it is wide gives an error, and is no longer read past its end.
+
+--- a/vm-rust/src/player/bitmap/bitmap.rs
++++ b/vm-rust/src/player/bitmap/bitmap.rs
+@@ -488,7 +488,8 @@
+     data: &[u8],
+     skip_compression: bool,
+ ) -> Result<Bitmap, String> {
+-    let expected_size = scan_width as usize * scan_height as usize * 2;
++    // (a damaged file can say that its rows are shorter than the picture)
++    let expected_size = (scan_width.max(width) as usize) * (scan_height.max(height) as usize) * 2;
+ 
+     if data.len() < expected_size {
+         return Err(format!(
+@@ -1719,3 +1720,17 @@
+         assert_eq!(&out.data[(2 * 3 + 2) * 4..(2 * 3 + 2) * 4 + 4], &[0, 0, 0, 0], "padding past the source is transparent");
+     }
+ }
++
++#[cfg(test)]
++mod damaged_tests {
++    use super::*;
++
++    #[test]
++    fn a_picture_with_rows_shorter_than_itself_is_an_error() {
++        // Enough for what it says of its rows (2 by 2), not for the picture (8 by 2)
++        for skip_compression in [false, true] {
++            let picture = decode_bitmap_16bit(8, 2, 2, 2, PaletteRef::BuiltIn(BuiltInPalette::SystemMac), &[0; 8], skip_compression);
++            assert!(picture.is_err());
++        }
++    }
++}

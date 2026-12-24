@@ -1,0 +1,30 @@
+[source.upstream]
+directory = "FOLDER"
+
+[source.crates-io]
+replace-with = "upstream"
+
+[source."https://github.com/ruffle-rs/h263-rs"]
+git = "https://github.com/ruffle-rs/h263-rs"
+rev = "8215bc7a716f0aa7e0a9bbe97af76c97ac0bfb82"
+replace-with = "upstream"
+
+[source."https://github.com/ruffle-rs/nellymoser"]
+git = "https://github.com/ruffle-rs/nellymoser"
+rev = "073eb48d907201f46dea0c8feb4e8d9a1d92208c"
+replace-with = "upstream"
+
+[source."https://github.com/ruffle-rs/nihav-vp6"]
+git = "https://github.com/ruffle-rs/nihav-vp6"
+rev = "b412f20bb62d3e84a022e34a2cdb08f84584a58f"
+replace-with = "upstream"
+
+[source."https://github.com/ruffle-rs/regras3"]
+git = "https://github.com/ruffle-rs/regras3"
+rev = "1500b967d66515c35bd79e35bf2ff3197a7cd4c4"
+replace-with = "upstream"
+
+[source."https://github.com/ruffle-rs/rust-flash-lso"]
+git = "https://github.com/ruffle-rs/rust-flash-lso"
+rev = "11a0836a52c4aacbca96d8299bffd12f9715eec2"
+replace-with = "upstream"

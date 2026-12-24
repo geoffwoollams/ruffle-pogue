@@ -1,0 +1,14 @@
+[package]
+name = "jxr-math"
+description = "Exact integer building blocks for JPEG XR decoding and encoding"
+version = "0.2.1"
+edition.workspace = true
+# Shared device code must support CUDA Oxide's pinned compiler.
+rust-version = "1.96"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+links = "jxr_math"
+
+[lints]
+workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "naga-pixelbender"
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+naga = { workspace = true, features = ["wgsl-in"] }
+ruffle_render = { path = "../" }

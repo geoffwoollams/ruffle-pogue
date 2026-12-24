@@ -1,0 +1,64 @@
+[package]
+name = "ruffle-pogue"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "ruffle-pogue"
+path = "main.rs"
+
+[dependencies]
+ruffle_core = { path = "../build/ruffle/core", features = ["audio", "mp3", "aac", "nellymoser", "lzma", "jpegxr", "default_font", "default_compatibility_rules"] }
+ruffle_common = { path = "../build/ruffle/core/common" }
+ruffle_render = { path = "../build/ruffle/render" }
+ruffle_render_wgpu = { path = "../build/ruffle/render/wgpu" }
+ruffle_video_software = { path = "../build/ruffle/video/software" }
+swf = { path = "../build/ruffle/swf" }
+vm-rust = { path = "../build/dirplayer/vm-rust" }
+web-sys = { path = "stand-ins/web-sys" }
+glow = "0.17"
+khronos-egl = { version = "6", features = ["dynamic"] }
+pogue-overlay = { path = "../upstream/pogue-overlay/core" }
+wgpu = { version = "30.0.2", default-features = false, features = ["vulkan", "gles", "wgsl", "std"] }
+sdl3-sys = { version = "0.7.4", default-features = false, features = ["no-link"] }
+futures = "0.3.32"
+async-channel = "2.5.0"
+encoding_rs = "0.8.35"
+indexmap = "2.13.0"
+fontdb = "0.23"
+libc = "0.2"
+serde_json = { version = "1.0.150", features = ["preserve_order"] }
+sha2 = "0.11.3"
+tracing = "0.1.43"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "fmt", "env-filter", "tracing-log"] }
+url = "2.5.9"
+
+[features]
+# tests that try to get out, from within
+escape = []
+
+[build-dependencies]
+cc = "1.2"
+
+[profile.release]
+panic = "unwind"
+lto = "fat"
+codegen-units = 1
+
+# for trying a change
+[profile.fast]
+inherits = "release"
+lto = "off"
+codegen-units = 64
+incremental = true
+opt-level = 2
+
+[profile.release.build-override]
+opt-level = 0
+[profile.fast.build-override]
+opt-level = 0
+
+[workspace]

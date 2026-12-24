@@ -1,0 +1,9 @@
+[package]
+name = "wasm-bindgen"
+version = "0.2.108"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+wasm-bindgen-macro = { path = "../wasm-bindgen-macro" }

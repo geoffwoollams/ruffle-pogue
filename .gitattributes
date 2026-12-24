@@ -1,0 +1,2 @@
+# Other people's source, its lines kept as they are (upstream.txt says what was left out)
+/upstream/** -text -whitespace linguist-vendored

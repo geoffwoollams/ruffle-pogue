@@ -1,0 +1,469 @@
+The physics of three-dimensional movies isn't here: a script that uses it is told so, and goes on.
+
+--- a/vm-rust/src/player/cast_lib.rs
++++ b/vm-rust/src/player/cast_lib.rs
+@@ -601,9 +601,7 @@
+             // this way instead of authoring it in the cast.
+             "physics" => Ok(CastMember::new(
+                 number,
+-                CastMemberType::PhysXPhysics(crate::player::cast_member::PhysXPhysicsMember {
+-                    state: crate::player::cast_member::PhysXPhysicsState::default(),
+-                }),
++                CastMemberType::PhysXPhysics(crate::player::cast_member::PhysicsMember),
+             )),
+             _ => Err(ScriptError::new(format!(
+                 "Cannot create member of type {}",
+--- a/vm-rust/src/player/cast_member.rs
++++ b/vm-rust/src/player/cast_member.rs
+@@ -2034,6 +2034,10 @@
+     pub pfr_data: Option<Vec<u8>>,
+ }
+ 
++/// The physics of a three-dimensional movie, Havok's or PhysX's. There is none here, and a script that uses it is told so.
++#[derive(Clone, Debug)]
++pub struct PhysicsMember;
++
+ /// A 3D Groove `.3GM` model cast member (type-15 Xtra media whose XMED payload
+ /// begins with the `3DGM` magic). Holds the raw bytes; the Groove Xtra parses
+ /// them into a model when the movie calls `LoadShape(memberName)`.
+@@ -2059,8 +2063,8 @@
+     Flash(FlashMember),
+     Movie(MovieMember),
+     Shockwave3d(Shockwave3dMember),
+-    HavokPhysics(HavokPhysicsMember),
+-    PhysXPhysics(PhysXPhysicsMember),
++    HavokPhysics(PhysicsMember),
++    PhysXPhysics(PhysicsMember),
+     Groove3gm(Groove3gmMember),
+     Transition(TransitionMember),
+     Unknown,
+@@ -2419,20 +2423,6 @@
+             _ => None,
+         }
+     }
+-
+-    pub fn as_physx_physics(&self) -> Option<&PhysXPhysicsMember> {
+-        match self {
+-            Self::PhysXPhysics(data) => Some(data),
+-            _ => None,
+-        }
+-    }
+-
+-    pub fn as_physx_physics_mut(&mut self) -> Option<&mut PhysXPhysicsMember> {
+-        match self {
+-            Self::PhysXPhysics(data) => Some(data),
+-            _ => None,
+-        }
+-    }
+ }
+ 
+ /// Decode an RTE member's RTE2 pre-rendered bitmap into 32-bit RGBA.
+@@ -3666,7 +3656,7 @@
+                     number,
+                     name: chunk.member_info.as_ref().map(|x| x.name.to_owned()).unwrap_or_default(),
+                     comments: chunk.member_info.as_ref().map(|x| x.comments.to_owned()).unwrap_or_default(),
+-                    member_type: CastMemberType::HavokPhysics(HavokPhysicsMember::new(hke_data)),
++                    member_type: CastMemberType::HavokPhysics(PhysicsMember),
+                     color: ColorRef::PaletteIndex(255),
+                     bg_color: ColorRef::PaletteIndex(0),
+                     reg_point: (0, 0),
+@@ -5041,7 +5031,7 @@
+                         number,
+                         name: chunk.member_info.as_ref().map(|x| x.name.to_owned()).unwrap_or_default(),
+                         comments: chunk.member_info.as_ref().map(|x| x.comments.to_owned()).unwrap_or_default(),
+-                        member_type: CastMemberType::HavokPhysics(HavokPhysicsMember::new(hke_data)),
++                        member_type: CastMemberType::HavokPhysics(PhysicsMember),
+                         color: ColorRef::PaletteIndex(255),
+                         bg_color: ColorRef::PaletteIndex(0),
+                         reg_point: (0, 0),
+@@ -5057,7 +5047,7 @@
+                         number,
+                         name: chunk.member_info.as_ref().map(|x| x.name.to_owned()).unwrap_or_default(),
+                         comments: chunk.member_info.as_ref().map(|x| x.comments.to_owned()).unwrap_or_default(),
+-                        member_type: CastMemberType::PhysXPhysics(PhysXPhysicsMember::new()),
++                        member_type: CastMemberType::PhysXPhysics(PhysicsMember),
+                         color: ColorRef::PaletteIndex(255),
+                         bg_color: ColorRef::PaletteIndex(0),
+                         reg_point: (0, 0),
+@@ -5801,13 +5791,13 @@
+                         "Havok Physics member #{} detected in default branch (type={:?}), HKE data={} bytes",
+                         number, chunk.member_type, hke_data.len()
+                     );
+-                    CastMemberType::HavokPhysics(HavokPhysicsMember::new(hke_data))
++                    CastMemberType::HavokPhysics(PhysicsMember)
+                 } else if Self::is_physx_member_any(&chunk.specific_data_raw, &chunk.member_info) {
+                     debug!(
+                         "PhysX Physics member #{} detected in default branch (type={:?})",
+                         number, chunk.member_type
+                     );
+-                    CastMemberType::PhysXPhysics(PhysXPhysicsMember::new())
++                    CastMemberType::PhysXPhysics(PhysicsMember)
+                 } else {
+                     CastMemberType::Unknown
+                 }
+@@ -5834,7 +5824,7 @@
+                     "Havok Physics member #{} detected by name override (was {:?}), HKE={} bytes",
+                     number, member_type, hke_data.len()
+                 );
+-                CastMemberType::HavokPhysics(HavokPhysicsMember::new(hke_data))
++                CastMemberType::HavokPhysics(PhysicsMember)
+             } else {
+                 // Same override path for PhysX members.
+                 let name_is_physx = chunk.member_info.as_ref()
+@@ -5848,7 +5838,7 @@
+                         "PhysX Physics member #{} detected by name override (was {:?})",
+                         number, member_type
+                     );
+-                    CastMemberType::PhysXPhysics(PhysXPhysicsMember::new())
++                    CastMemberType::PhysXPhysics(PhysicsMember)
+                 } else {
+                     member_type
+                 }
+--- a/vm-rust/src/player/events.rs
++++ b/vm-rust/src/player/events.rs
+@@ -1263,129 +1263,6 @@
+     }
+ }
+ 
+-/// Drain queued PhysX collision reports across all PhysX members and
+-/// dispatch them to the script's registered `collisionCallback` handler.
+-///
+-/// PhysX simulate() runs synchronously inside a Lingo call and only queues
+-/// collisions onto `physx.state.pending_collisions`. AGEIA's xtra fires the
+-/// registered callback automatically after each simulate; we approximate
+-/// that by sweeping queued reports here, after prepareFrame behaviors (the
+-/// usual home of simulate()), and invoking the handler globally.
+-///
+-/// The arg shape mirrors `notify_collisions`: one positional `collisions`
+-/// list, each entry a PropList of `#objectA / #objectB / #contactPoints /
+-/// #contactNormals`. ClubMarian's `on collisionCallback collisions` reads
+-/// `collisions[i].objectA.name` to test for terrain — relies on this.
+-pub async fn dispatch_physx_collision_callbacks() {
+-    use crate::director::lingo::datum::{DatumType, PhysXObjectRef};
+-    use crate::player::cast_member::CastMemberType;
+-    use std::collections::VecDeque;
+-
+-    struct Fire {
+-        handler_name: Symbol,
+-        cast_lib: i32,
+-        cast_member: i32,
+-        // (a_id, b_id, a_name, b_name, points, normals)
+-        collisions: Vec<(u32, u32, Option<Symbol>, Option<Symbol>, Vec<[f64; 3]>, Vec<[f64; 3]>)>,
+-    }
+-
+-    let fires: Vec<Fire> = reserve_player_mut(|player| {
+-        let mut fires: Vec<Fire> = Vec::new();
+-        let cast_count = player.movie.cast_manager.casts.len();
+-        for cast_idx in 0..cast_count {
+-            let member_numbers: Vec<u32> = player
+-                .movie
+-                .cast_manager
+-                .casts
+-                .get(cast_idx)
+-                .map(|c| c.members.keys().copied().collect())
+-                .unwrap_or_default();
+-            for member_num in member_numbers {
+-                let member_ref = CastMemberRef {
+-                    cast_lib: cast_idx as i32,
+-                    cast_member: member_num as i32,
+-                };
+-                let Some(member) = player.movie.cast_manager.find_mut_member_by_ref(&member_ref)
+-                else { continue };
+-                let CastMemberType::PhysXPhysics(physx) = &mut member.member_type else { continue };
+-                if physx.state.pending_collisions.is_empty() { continue; }
+-                let Some(handler) = physx.state.collision_callback_handler.clone() else {
+-                    // No handler registered — drop the queue so it doesn't grow
+-                    // unbounded. Director's xtra discards reports the script
+-                    // never asked to hear about.
+-                    physx.state.pending_collisions.clear();
+-                    continue;
+-                };
+-                // Resolve body names while we still hold the borrow.
+-                let body_names: std::collections::HashMap<u32, Symbol> =
+-                    physx.state.bodies.iter().map(|b| (b.id, b.name.clone())).collect();
+-                let mut drained: Vec<(u32, u32, Vec<[f64; 3]>, Vec<[f64; 3]>)> = Vec::new();
+-                std::mem::swap(&mut drained, &mut physx.state.pending_collisions);
+-                let collisions = drained.into_iter().map(|(a, b, pts, nms)| {
+-                    let na = body_names.get(&a).cloned();
+-                    let nb = body_names.get(&b).cloned();
+-                    (a, b, na, nb, pts, nms)
+-                }).collect();
+-                fires.push(Fire {
+-                    handler_name: handler,
+-                    cast_lib: cast_idx as i32,
+-                    cast_member: member_num as i32,
+-                    collisions,
+-                });
+-            }
+-        }
+-        fires
+-    });
+-
+-    if fires.is_empty() { return; }
+-    player_wait_available().await;
+-
+-    for fire in fires {
+-        let arg_refs = reserve_player_mut(|player| {
+-            let cast_lib = fire.cast_lib;
+-            let cast_member = fire.cast_member;
+-            let mut reports = VecDeque::new();
+-            for (a_id, b_id, name_a, name_b, points, normals) in &fire.collisions {
+-                let a_ref = match name_a {
+-                    Some(n) => player.alloc_datum(Datum::PhysXObjectRef(PhysXObjectRef {
+-                        cast_lib, cast_member,
+-                        object_type: BuiltInSymbol::RigidBody,
+-                        id: *a_id, name: n.clone(),
+-                    })),
+-                    None => DatumRef::Void,
+-                };
+-                let b_ref = match name_b {
+-                    Some(n) => player.alloc_datum(Datum::PhysXObjectRef(PhysXObjectRef {
+-                        cast_lib, cast_member,
+-                        object_type: BuiltInSymbol::RigidBody,
+-                        id: *b_id, name: n.clone(),
+-                    })),
+-                    None => DatumRef::Void,
+-                };
+-                let mut pts = VecDeque::new();
+-                for p in points { pts.push_back(player.alloc_datum(Datum::Vector(*p))); }
+-                let pts_list = player.alloc_datum(Datum::List(DatumType::List, pts, false));
+-                let mut nms = VecDeque::new();
+-                for n in normals { nms.push_back(player.alloc_datum(Datum::Vector(*n))); }
+-                let nms_list = player.alloc_datum(Datum::List(DatumType::List, nms, false));
+-                let key_a = player.alloc_datum(Datum::Symbol(Symbol::builtin(BuiltInSymbol::ObjectA)));
+-                let key_b = player.alloc_datum(Datum::Symbol(Symbol::builtin(BuiltInSymbol::ObjectB)));
+-                let key_pts = player.alloc_datum(Datum::Symbol(Symbol::builtin(BuiltInSymbol::ContactPoints)));
+-                let key_nms = player.alloc_datum(Datum::Symbol(Symbol::builtin(BuiltInSymbol::ContactNormals)));
+-                let mut props = VecDeque::new();
+-                props.push_back((key_a, a_ref));
+-                props.push_back((key_b, b_ref));
+-                props.push_back((key_pts, pts_list));
+-                props.push_back((key_nms, nms_list));
+-                reports.push_back(player.alloc_datum(Datum::PropList(props, false)));
+-            }
+-            let collisions_list = player.alloc_datum(Datum::List(DatumType::List, reports, false));
+-            vec![collisions_list]
+-        });
+-        let _ = player_invoke_global_event(fire.handler_name, &arg_refs).await;
+-    }
+-}
+-
+ pub async fn run_event_loop(rx: Receiver<PlayerVMEvent>) {
+     warn!("Starting event loop");
+     // Snapshot the player generation this loop belongs to. If the generation
+--- a/vm-rust/src/player/handlers/datum_handlers/cast_member/mod.rs
++++ b/vm-rust/src/player/handlers/datum_handlers/cast_member/mod.rs
+@@ -7,19 +7,5 @@
+ pub mod sound;
+ pub mod text;
+ pub mod palette;
+-pub mod havok;
+-pub mod havok_physics;
+-pub mod hke_parser;
+-pub mod physx;
+-pub mod physx_engine;
+-pub mod physx_gu;
+-pub mod physx_gu_capsule_box;
+-pub mod physx_gu_convex;
+-pub mod physx_gu_raycast;
+-pub mod physx_gu_rtree;
+-pub mod physx_gu_mesh;
+-pub mod physx_gu_heightfield;
+-pub mod physx_soa_solver;
+-pub mod physx_helpers;
+-pub mod physx_native;
++pub mod physics;
+ pub mod vector_shape;
+--- a/vm-rust/src/player/handlers/datum_handlers/cast_member/physics.rs
++++ b/vm-rust/src/player/handlers/datum_handlers/cast_member/physics.rs
+@@ -0,0 +1,6 @@
++use crate::player::ScriptError;
++
++/// What a script is told that uses a three-dimensional movie's physics
++pub fn none() -> ScriptError {
++    ScriptError::new("There is no physics here".to_string())
++}
+--- a/vm-rust/src/player/handlers/datum_handlers/cast_member_ref.rs
++++ b/vm-rust/src/player/handlers/datum_handlers/cast_member_ref.rs
+@@ -5,8 +5,7 @@
+ use super::cast_member::{
+     bitmap::BitmapMemberHandlers, button::ButtonMemberHandlers, field::FieldMemberHandlers,
+     film_loop::FilmLoopMemberHandlers, font::FontMemberHandlers,
+-    havok::HavokPhysicsMemberHandlers,
+-    physx::PhysXPhysicsMemberHandlers,
++    physics,
+     shockwave3d::Shockwave3dMemberHandlers,
+     sound::SoundMemberHandlers, text::TextMemberHandlers, palette::PaletteMemberHandlers,
+     vector_shape::VectorShapeMemberHandlers,
+@@ -117,8 +116,7 @@
+     }
+ 
+     /// Check if a cast member handler needs async dispatch.
+-    /// Havok `step` runs physics with per-substep Lingo callbacks; bitmap
+-    /// `importFileInto` needs to await the network fetch.
++    /// Bitmap `importFileInto` needs to await the network fetch.
+     pub fn has_async_handler(datum: &DatumRef, handler_name: Symbol) -> bool {
+         if handler_name == BuiltInSymbol::ImportFileInto {
+             return true;
+@@ -171,6 +169,7 @@
+                 return crate::player::handlers::datum_handlers::cast_member::shockwave3d::
+                     Shockwave3dMemberHandlers::load_file(&member_ref, args).await;
+             }
++            Err(physics::none())
+         })
+     }
+ 
+@@ -272,9 +271,9 @@
+             }
+             Some(BuiltInSymbol::GetPropRef) => {
+                 if is_havok_member(datum)? {
+-                    HavokPhysicsMemberHandlers::call(datum, handler_name_str, args)
++                    Err(physics::none())
+                 } else if is_physx_member(datum)? {
+-                    PhysXPhysicsMemberHandlers::call(datum, handler_name, args)
++                    Err(physics::none())
+                 } else if is_3d_member(datum)? {
+                     Shockwave3dMemberHandlers::call(datum, handler_name, args)
+                 } else {
+@@ -284,9 +283,9 @@
+             }
+             Some(BuiltInSymbol::Count) => {
+                 if is_havok_member(datum)? {
+-                    HavokPhysicsMemberHandlers::call(datum, handler_name_str, args)
++                    Err(physics::none())
+                 } else if is_physx_member(datum)? {
+-                    PhysXPhysicsMemberHandlers::call(datum, handler_name, args)
++                    Err(physics::none())
+                 } else if is_3d_member(datum)? {
+                     Shockwave3dMemberHandlers::call(datum, handler_name, args)
+                 } else {
+@@ -392,9 +391,9 @@
+                 _ => false,
+             }) => {
+                 if is_havok_member(datum)? {
+-                    HavokPhysicsMemberHandlers::call(datum, handler_name_str, args)
++                    Err(physics::none())
+                 } else if is_physx_member(datum)? {
+-                    PhysXPhysicsMemberHandlers::call(datum, handler_name, args)
++                    Err(physics::none())
+                 } else {
+                     Self::call_member_type(datum, handler_name_str, args)
+                 }
+@@ -494,7 +493,7 @@
+                     ButtonMemberHandlers::call(player, datum, Symbol::from_str(handler_name), args)
+                 }
+                 CastMemberType::HavokPhysics(_) => {
+-                    HavokPhysicsMemberHandlers::call(datum, handler_name, args)
++                    Err(physics::none())
+                 }
+                 // Defensive route for the physics + 3D member types: the
+                 // outer dispatcher in `call()` lists known handler names
+@@ -508,7 +507,7 @@
+                     Shockwave3dMemberHandlers::call(datum, Symbol::from_str(handler_name), args)
+                 }
+                 CastMemberType::PhysXPhysics(_) => {
+-                    PhysXPhysicsMemberHandlers::call(datum, Symbol::from_str(handler_name), args)
++                    Err(physics::none())
+                 }
+                 CastMemberType::VectorShape(_) => {
+                     VectorShapeMemberHandlers::call(player, datum, handler_name, args)
+@@ -849,8 +848,8 @@
+             CastMemberTypeId::Font => FontMemberHandlers::get_prop(player, cast_member_ref, prop),
+             CastMemberTypeId::Palette => PaletteMemberHandlers::get_prop(player, cast_member_ref, prop),
+             CastMemberTypeId::Shockwave3d => Shockwave3dMemberHandlers::get_prop(player, cast_member_ref, prop),
+-            CastMemberTypeId::HavokPhysics => HavokPhysicsMemberHandlers::get_prop(player, cast_member_ref, prop_str),
+-            CastMemberTypeId::PhysXPhysics => PhysXPhysicsMemberHandlers::get_prop(player, cast_member_ref, prop),
++            CastMemberTypeId::HavokPhysics => Err(physics::none()),
++            CastMemberTypeId::PhysXPhysics => Err(physics::none()),
+             CastMemberTypeId::Script => {
+                 let cast_member = player.movie.cast_manager.find_member_by_ref(cast_member_ref)
+                     .ok_or_else(|| ScriptError::new("Cast member not found".to_string()))?;
+@@ -1393,10 +1392,10 @@
+                 Shockwave3dMemberHandlers::set_prop(player, member_ref, prop_str, &value)
+             }),
+             CastMemberTypeId::HavokPhysics => {
+-                HavokPhysicsMemberHandlers::set_prop(member_ref, prop_str, value)
++                Err(physics::none())
+             }
+             CastMemberTypeId::PhysXPhysics => {
+-                PhysXPhysicsMemberHandlers::set_prop(member_ref, prop_str, value)
++                Err(physics::none())
+             }
+             _ => {
+                 // SWA/streaming media properties — accept silently as no-ops
+--- a/vm-rust/src/player/handlers/datum_handlers/mod.rs
++++ b/vm-rust/src/player/handlers/datum_handlers/mod.rs
+@@ -27,8 +27,6 @@
+ pub mod float;
+ pub mod shockwave3d_object;
+ pub mod transform3d;
+-pub mod havok_object;
+-pub mod physx_object;
+ 
+ use player::PlayerDatumHandlers;
+ use self::flash_object::FlashObjectDatumHandlers;
+@@ -413,8 +411,8 @@
+         DatumType::FlashObjectRef => FlashObjectDatumHandlers::call(obj_ref, handler_name, args),
+         DatumType::Shockwave3dObjectRef => shockwave3d_object::Shockwave3dObjectDatumHandlers::call(obj_ref, handler_name.as_str(), args),
+         DatumType::Transform3d => transform3d::Transform3dDatumHandlers::call(obj_ref, handler_name, args),
+-        DatumType::HavokObjectRef => havok_object::HavokObjectDatumHandlers::call(obj_ref, handler_name.as_str(), args),
+-        DatumType::PhysXObjectRef => physx_object::PhysXObjectDatumHandlers::call(obj_ref, handler_name.as_str(), args),
++        DatumType::HavokObjectRef => Err(cast_member::physics::none()),
++        DatumType::PhysXObjectRef => Err(cast_member::physics::none()),
+         DatumType::Void => {
+             // Try VoidDatumHandlers first for specific methods that should return VOID gracefully
+             match VoidDatumHandlers::call(obj_ref.clone(), handler_name, args) {
+--- a/vm-rust/src/player/handlers/movie.rs
++++ b/vm-rust/src/player/handlers/movie.rs
+@@ -1248,7 +1248,6 @@
+         crate::player::events::tick_w3d_animations().await;
+         crate::player::events::tick_w3d_particles().await;
+         crate::player::events::tick_w3d_collisions().await;
+-        crate::player::events::dispatch_physx_collision_callbacks().await;
+ 
+         reserve_player_mut(|player| {
+             player.in_prepare_frame = false;
+--- a/vm-rust/src/player/mod.rs
++++ b/vm-rust/src/player/mod.rs
+@@ -5679,13 +5679,6 @@
+     // fire each model's setCollisionCallback handler for overlapping pairs.
+     crate::player::events::tick_w3d_collisions().await;
+ 
+-    // After prepareFrame behaviors have run (which is where simulate()
+-    // typically lives), drain any pending PhysX collision reports and
+-    // dispatch the script's registered #collisionCallback. AGEIA's xtra
+-    // auto-fires the handler after each simulate; we approximate that
+-    // here per frame.
+-    crate::player::events::dispatch_physx_collision_callbacks().await;
+-
+     reserve_player_mut(|player| {
+         player.in_prepare_frame = false;
+     });
+--- a/vm-rust/src/player/script.rs
++++ b/vm-rust/src/player/script.rs
+@@ -614,10 +614,10 @@
+             crate::player::handlers::datum_handlers::transform3d::Transform3dDatumHandlers::set_prop(player, obj_ref, prop_name, value_ref)
+         }),
+         Datum::HavokObjectRef(_) => {
+-            crate::player::handlers::datum_handlers::havok_object::HavokObjectDatumHandlers::set_prop(obj_ref, prop_name.as_str(), value_ref.clone())
++            Err(crate::player::handlers::datum_handlers::cast_member::physics::none())
+         }
+         Datum::PhysXObjectRef(_) => {
+-            crate::player::handlers::datum_handlers::physx_object::PhysXObjectDatumHandlers::set_prop(obj_ref, prop_name.as_str(), value_ref.clone())
++            Err(crate::player::handlers::datum_handlers::cast_member::physics::none())
+         }
+         Datum::Void | Datum::Null => {
+             // In Director, setting a property on void/nothing is a no-op (silently ignored)
+@@ -1207,10 +1207,10 @@
+             Ok(player.alloc_datum(result))
+         }
+         Datum::HavokObjectRef(_) => {
+-            crate::player::handlers::datum_handlers::havok_object::HavokObjectDatumHandlers::get_prop(obj_ref, prop_name.as_str())
++            Err(crate::player::handlers::datum_handlers::cast_member::physics::none())
+         }
+         Datum::PhysXObjectRef(_) => {
+-            crate::player::handlers::datum_handlers::physx_object::PhysXObjectDatumHandlers::get_prop(obj_ref, prop_name.as_str())
++            Err(crate::player::handlers::datum_handlers::cast_member::physics::none())
+         }
+         // `xtra(i).name` — the classic feature-detect idiom, paired with
+         // `the number of xtras`. NOTE: the Director 11.5 Scripting Dictionary

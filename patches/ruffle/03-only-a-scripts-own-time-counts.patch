@@ -1,0 +1,88 @@
+The limit on a script's time leaves out what the program was stopped for, or its computer slept. In the middle of a script that ended it when it
+went on, and every script of the movie with it.
+
+--- a/core/src/context.rs
++++ b/core/src/context.rs
+@@ -196,8 +196,8 @@
+     /// The instant at which the SWF was launched.
+     pub start_time: Instant,
+ 
+-    /// The instant at which the current update started.
+-    pub update_start: Instant,
++    /// How long the current update has worked.
++    pub update_start: crate::limits::Work,
+ 
+     /// The maximum amount of time that can be called before a `Error::ExecutionTimeout`
+     /// is raised. This defaults to 15 seconds but can be changed.
+--- a/core/src/limits.rs
++++ b/core/src/limits.rs
+@@ -1,5 +1,7 @@
+ use crate::context::UpdateContext;
++use std::cell::Cell;
+ use std::time::Duration;
++use web_time::Instant;
+ 
+ /// Indication of how long execution is allowed to take.
+ ///
+@@ -87,3 +89,50 @@
+         false
+     }
+ }
++
++/// The time since something was begun, without that in which the program was stopped or the computer slept, which isn't
++/// the script's: by the clock alone it would be ended when it goes on. Scripts are looked at often, so a long time
++/// between two looks was such a stop, and only a little of it counts.
++pub struct Work {
++    seen: Cell<Instant>,
++    so_far: Cell<Duration>,
++}
++
++impl Work {
++    const MOST_AT_ONCE: Duration = Duration::from_secs(2);
++
++    pub fn begin() -> Self {
++        Self {
++            seen: Cell::new(Instant::now()),
++            so_far: Cell::new(Duration::ZERO),
++        }
++    }
++
++    pub fn elapsed(&self) -> Duration {
++        self.elapsed_at(Instant::now())
++    }
++
++    fn elapsed_at(&self, now: Instant) -> Duration {
++        let since = now.saturating_duration_since(self.seen.replace(now));
++        self.so_far
++            .set(self.so_far.get() + since.min(Self::MOST_AT_ONCE));
++        self.so_far.get()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_stop_is_not_the_scripts_time() {
++        let work = Work::begin();
++        let begun = work.seen.get();
++        for second in 1..=10 {
++            let time = Duration::from_secs(second);
++            assert_eq!(work.elapsed_at(begun + time), time);
++        }
++        let hour = Duration::from_secs(3600);
++        assert_eq!(work.elapsed_at(begun + hour), Duration::from_secs(12));
++    }
++}
+--- a/core/src/player.rs
++++ b/core/src/player.rs
+@@ -2353,7 +2353,7 @@
+                 avm2,
+                 external_interface,
+                 start_time: this.start_time,
+-                update_start: Instant::now(),
++                update_start: crate::limits::Work::begin(),
+                 max_execution_duration: this.max_execution_duration,
+                 focus_tracker: stage.focus_tracker(),
+                 times_get_time_called: 0,
