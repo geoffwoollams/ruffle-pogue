@@ -5,6 +5,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// What went wrong: a code that never changes, for a launcher, and a text in English.
 #[derive(Debug, Clone, PartialEq)]
@@ -18,10 +19,18 @@ pub fn problem(code: &'static str, message: impl Into<String>) -> Problem {
 }
 
 static LOG: Mutex<Option<File>> = Mutex::new(None);
+static LOGGED: AtomicU64 = AtomicU64::new(0);
+
+/// Whether so much more goes into the log: a game can make some of its lines, and mustn't fill the disk with them
+fn room(logged: &AtomicU64, size: usize) -> bool {
+    const MOST: u64 = 32 << 20;
+    logged.fetch_add(size as u64, Relaxed) + size as u64 <= MOST
+}
 
 pub fn log(line: impl AsRef<str>) {
     let line = format!("{}\n", line.as_ref());
     match LOG.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        Some(_) if !room(&LOGGED, line.len()) => {}
         Some(file) => drop(file.write_all(line.as_bytes())),
         None => eprint!("{line}"),
     }
@@ -99,4 +108,15 @@ pub fn read_file(path: &Path, most: u64) -> std::io::Result<Vec<u8>> {
     let mut all = Vec::with_capacity(about.len() as usize);
     Read::by_ref(&mut file).take(most).read_to_end(&mut all)?;
     Ok(all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_has_an_end() {
+        let logged = AtomicU64::new(0);
+        assert_eq!((0..100).filter(|_| room(&logged, 1 << 20)).count(), 32);
+    }
 }
