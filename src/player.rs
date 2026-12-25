@@ -173,6 +173,10 @@ pub fn run() -> ! {
     if start.test == "escape" {
         crate::escape::run();
     }
+    #[cfg(feature = "escape")]
+    if start.test == "flood" {
+        crate::escape::flood();
+    }
 
     let graphics = match Graphics::open(&start.card) {
         Ok(graphics) => graphics,

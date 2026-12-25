@@ -834,6 +834,9 @@ impl Window {
     // ---- the loop
 
     fn turns(&mut self) {
+        // What the player says in one turn has an end, so that the window goes on whatever it does
+        const MOST_MESSAGES: usize = 1024;
+        let mut more = false;
         while self.running && !ENDING.load(SeqCst) && !inside::GONE.load(SeqCst) {
             self.run_script();
             unsafe {
@@ -843,7 +846,7 @@ impl Window {
                     wait = wait.min(8);
                 }
                 let mut event: SDL_Event = std::mem::zeroed();
-                if !self.dirty && SDL_WaitEventTimeout(&mut event, wait) {
+                if !self.dirty && !more && SDL_WaitEventTimeout(&mut event, wait) {
                     self.event(&event);
                 }
                 while SDL_PollEvent(&mut event) {
@@ -853,14 +856,18 @@ impl Window {
             }
             self.actions();
             WOKEN.store(false, SeqCst);
-            loop {
+            more = true;
+            for _ in 0..MOST_MESSAGES {
                 match self.child.next() {
                     Next::Message(message) => self.message(message),
-                    Next::Nothing => break,
+                    Next::Nothing => more = false,
                     Next::Gone => {
                         self.gone();
-                        break;
+                        more = false;
                     }
+                }
+                if !more {
+                    break;
                 }
             }
             if !self.running {

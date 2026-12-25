@@ -256,6 +256,8 @@ escapes() {
     program=$escape LP_FOLDER=$movies LP_SAVES=$work/escape/data/saves/$id RUFFLE_POGUE_TEST=escape play escape "$game" 1 <<< "3000 quit"
     logged escape "tried"; logged escape "noise sent"
     grep "GOT OUT" "$work/escape/data/log.txt" && bad "something got out" || ok
+    # one that never stops talking can't keep the window from what it is told
+    program=$escape RUFFLE_POGUE_TEST=flood play flood "$game" 0 <<< "10 quit"; logged flood "^ended"
     [ "$(find "$work/escape/data/saves" -type f ! -name '*.sol' ! -name .lock | wc -l)" = 0 ] && [ ! -e "$work/escape/escape" ] && ok || bad "files where there should be none"
 }
 # how often a thread of the program's has gone to sleep, by its name

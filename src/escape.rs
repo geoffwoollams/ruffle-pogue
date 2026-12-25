@@ -142,6 +142,15 @@ pub fn run() -> ! {
     std::process::exit(0)
 }
 
+/// One that never stops talking: the window still does what it is told to
+pub fn flood() -> ! {
+    crate::player::tell(crate::wire::FromPlayer::Ready { width: 320, height: 240 });
+    let packet = crate::wire::FromPlayer::Cursor(crate::wire::Cursor::Hand).pack();
+    loop {
+        noise_to_window(&packet);
+    }
+}
+
 fn noise_to_window(packet: &[u8]) {
     crate::wire::send(crate::player::SOCKET, packet, true);
 }
