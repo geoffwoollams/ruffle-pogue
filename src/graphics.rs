@@ -5,25 +5,39 @@ use ruffle_render_wgpu::descriptors::Descriptors;
 use ruffle_render_wgpu::target::{RenderTarget, RenderTargetFrame};
 use std::sync::{Arc, Mutex, mpsc};
 
+use crate::movie::Kind;
 use crate::wire::{MOST_HEIGHT, MOST_WIDTH, Shared};
 
 pub struct Graphics {
-    pub descriptors: Arc<Descriptors>,
+    /// What Flash games are drawn with. Shockwave games have a context of their own (gles.rs), and only need the maker
+    pub descriptors: Option<Arc<Descriptors>>,
     /// The card's maker, as PCI numbers them
     pub vendor: u32,
+    /// Drivers don't like to be loaded, unloaded and loaded again
+    _instance: wgpu::Instance,
 }
 
 impl Graphics {
-    pub fn open(card: &str) -> Result<Self, String> {
+    pub fn open(card: &str, kind: Kind) -> Result<Self, String> {
         let mut wrong = String::new();
         for backend in [wgpu::Backends::VULKAN, wgpu::Backends::GL] {
             let instance = create_wgpu_instance(backend, wgpu::BackendOptions::default(), None);
             let power = if card == "saving" { wgpu::PowerPreference::LowPower } else { wgpu::PowerPreference::HighPerformance };
+            if kind == Kind::Shockwave {
+                // (the same card as below)
+                let options = wgpu::RequestAdapterOptions { power_preference: power, ..Default::default() };
+                match futures::executor::block_on(instance.request_adapter(&options)) {
+                    Ok(adapter) => return Ok(Self { descriptors: None, vendor: adapter.get_info().vendor, _instance: instance }),
+                    Err(error) => wrong = error.to_string(),
+                }
+                continue;
+            }
             match futures::executor::block_on(request_adapter_and_device(backend, &instance, None, power)) {
                 Ok((adapter, device, queue)) => {
                     let about = adapter.get_info();
                     tracing::info!("graphics: {}, {:?}, {}", about.name, about.backend, about.driver_info);
-                    return Ok(Self { vendor: about.vendor, descriptors: Arc::new(Descriptors::new(instance, adapter, device, queue)) });
+                    let descriptors = Arc::new(Descriptors::new(instance.clone(), adapter, device, queue));
+                    return Ok(Self { descriptors: Some(descriptors), vendor: about.vendor, _instance: instance });
                 }
                 Err(error) => wrong = error.to_string(),
             }

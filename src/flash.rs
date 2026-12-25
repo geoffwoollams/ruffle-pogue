@@ -96,9 +96,10 @@ impl Flash {
         });
         let executor = NullExecutor::new();
         let answers = Answers::default();
-        let device = &setting.graphics.descriptors.device;
+        let descriptors = setting.graphics.descriptors.clone().ok_or("there is nothing to draw with")?;
+        let device = &descriptors.device;
         let target = Target::new(device, start.width, start.height, setting.pictures.clone());
-        let renderer = WgpuRenderBackend::new(setting.graphics.descriptors.clone(), target).map_err(|e| e.to_string())?;
+        let renderer = WgpuRenderBackend::new(descriptors.clone(), target).map_err(|e| e.to_string())?;
 
         let mixer = AudioMixer::new(2, SOUND_RATE);
         let playing = Arc::new(AtomicBool::new(true));

@@ -39,7 +39,7 @@ impl Shockwave {
         let start = setting.start;
         let file = start.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let place = Place::new(&start.address, &file, setting.folder, setting.wide)?;
-        let fonts = Fonts::default();
+        let fonts = Fonts::ahead();
         web_sys::set_font_finder(Box::new(move |name, bold, italic| {
             fonts.find_like(name, bold, italic).map(|f| web_sys::Face { data: f.data, index: f.index })
         }));

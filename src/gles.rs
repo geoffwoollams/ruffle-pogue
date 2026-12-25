@@ -74,6 +74,8 @@ fn devices() -> Vec<*mut c_void> {
 /// The card with this name for a maker, or else any that isn't the processor itself, or else that
 fn find(maker: &str) -> Option<Rc<Device>> {
     let mut found: Vec<Rc<Device>> = vec![];
+    let is = |device: &Rc<Device>, name: &str| device.about.to_lowercase().contains(name);
+    let slow = |device: &Rc<Device>| is(device, "llvmpipe") || is(device, "softpipe") || is(device, "swrast");
     for each in devices() {
         let Some(device) = device(each).map(Rc::new) else { continue };
         let Some(context) = context(device.clone()) else { continue };
@@ -83,10 +85,12 @@ fn find(maker: &str) -> Option<Rc<Device>> {
         if let Ok(mut device) = Rc::try_unwrap(device) {
             device.about = about;
             found.push(Rc::new(device));
+            // The others are left asleep
+            if found.last().is_some_and(|d| is(d, maker) && !slow(d)) {
+                break;
+            }
         }
     }
-    let is = |device: &Rc<Device>, name: &str| device.about.to_lowercase().contains(name);
-    let slow = |device: &Rc<Device>| is(device, "llvmpipe") || is(device, "softpipe") || is(device, "swrast");
     let best = found.iter().find(|d| is(d, maker) && !slow(d)).or_else(|| found.iter().find(|d| !slow(d))).or_else(|| found.first())?;
     tracing::info!("OpenGL ES: {}", best.about);
     Some(best.clone())

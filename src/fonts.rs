@@ -1,13 +1,15 @@
 //! The computer's own fonts, for text whose font a game doesn't bring
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
+use std::thread::JoinHandle;
 
 pub const SANS: &[&str] = &["Arial", "Liberation Sans", "Arimo", "Helvetica", "Nimbus Sans", "DejaVu Sans", "Noto Sans"];
 pub const SERIF: &[&str] = &["Times New Roman", "Liberation Serif", "Tinos", "Nimbus Roman", "DejaVu Serif", "Noto Serif"];
 pub const TYPEWRITER: &[&str] = &["Courier New", "Liberation Mono", "Cousine", "Nimbus Mono PS", "DejaVu Sans Mono", "Noto Sans Mono"];
 
+/// Which fonts there are is looked up when the first is asked for, or beside other things from `ahead` on
 #[derive(Default)]
-pub struct Fonts(OnceCell<fontdb::Database>);
+pub struct Fonts(OnceCell<fontdb::Database>, Cell<Option<JoinHandle<fontdb::Database>>>);
 
 pub struct Found {
     pub data: Vec<u8>,
@@ -16,16 +18,23 @@ pub struct Found {
     pub italic: bool,
 }
 
+fn all() -> fontdb::Database {
+    let mut fonts = fontdb::Database::new();
+    for folder in ["/usr/share/fonts", "/usr/local/share/fonts", "/run/current-system/sw/share/X11/fonts"] {
+        fonts.load_fonts_dir(folder);
+    }
+    fonts
+}
+
 impl Fonts {
+    /// For one that is sure to need them
+    pub fn ahead() -> Self {
+        Self(OnceCell::new(), Cell::new(std::thread::Builder::new().name("fonts".into()).spawn(all).ok()))
+    }
+
     /// The font of this name (in small letters), as near as there is to bold and italic
     pub fn find(&self, name: &str, bold: bool, italic: bool) -> Option<Found> {
-        let all = self.0.get_or_init(|| {
-            let mut fonts = fontdb::Database::new();
-            for folder in ["/usr/share/fonts", "/usr/local/share/fonts", "/run/current-system/sw/share/X11/fonts"] {
-                fonts.load_fonts_dir(folder);
-            }
-            fonts
-        });
+        let all = self.0.get_or_init(|| self.1.take().and_then(|thread| thread.join().ok()).unwrap_or_else(all));
         let family = all.faces().find_map(|face| face.families.iter().find(|(f, _)| f.to_lowercase() == name).map(|(f, _)| f.clone()))?;
         let wanted = fontdb::Query {
             families: &[fontdb::Family::Name(&family)],

@@ -178,12 +178,8 @@ pub fn run() -> ! {
         crate::escape::flood();
     }
 
-    let graphics = match Graphics::open(&start.card) {
-        Ok(graphics) => graphics,
-        Err(error) => trouble(Trouble::NoGraphics, error),
-    };
     memory::limit(start.memory << 30);
-    let status = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| play(&start, &folder, wide, graphics)));
+    let status = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| play(&start, &folder, wide)));
     match status {
         Ok(()) => {
             tell(FromPlayer::Ended);
@@ -194,7 +190,7 @@ pub fn run() -> ! {
     }
 }
 
-fn play(start: &Start, folder: &Path, wide: bool, graphics: Graphics) {
+fn play(start: &Start, folder: &Path, wide: bool) {
     let file = match crate::common::read_file(&start.path, movie::MOST) {
         Ok(file) => file,
         Err(error) => trouble(Trouble::Unreadable, format!("the game can't be read: {error}")),
@@ -203,6 +199,10 @@ fn play(start: &Start, folder: &Path, wide: bool, graphics: Graphics) {
         Ok(found) => found,
         Err(movie::Wrong::NotAMovie) => trouble(Trouble::NotAMovie, "it isn't a Flash or Shockwave game"),
         Err(movie::Wrong::Damaged) => trouble(Trouble::Damaged, "the file is damaged or incomplete"),
+    };
+    let graphics = match Graphics::open(&start.card, kind) {
+        Ok(graphics) => graphics,
+        Err(error) => trouble(Trouble::NoGraphics, error),
     };
     let pictures = match Shared::open(PICTURES) {
         Ok(shared) => shared,
