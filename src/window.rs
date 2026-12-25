@@ -4,7 +4,7 @@
 use sdl3_sys::everything::*;
 use std::collections::BTreeSet;
 use std::ffi::{CStr, c_char, c_int, c_void};
-use std::os::fd::IntoRawFd;
+use std::os::fd::{AsRawFd, IntoRawFd};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
@@ -20,7 +20,7 @@ use crate::player::Start;
 use crate::saves::{Opened, Saves};
 use crate::script::Script;
 use crate::settings::{self, Press};
-use crate::wire::{Bell, Cursor, FromPlayer, Key, SOUND_RATE, Sound, ToPlayer, Trouble, plain};
+use crate::wire::{Bell, Cursor, FromPlayer, Key, SOUND_RATE, Sound, ToPlayer, Trouble, plain, socket_pair};
 use crate::{flash, inside, movie};
 
 pub struct Launch {
@@ -77,7 +77,8 @@ extern "C" fn end(_: c_int) {
 }
 
 fn signals() -> std::io::Result<()> {
-    SIGNAL.store(Bell::create()?.into_raw_fd(), SeqCst);
+    let (rings, listens) = socket_pair()?;
+    SIGNAL.store(rings.into_raw_fd(), SeqCst);
     unsafe {
         for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
             libc::signal(signal, end as extern "C" fn(c_int) as libc::sighandler_t);
@@ -85,9 +86,9 @@ fn signals() -> std::io::Result<()> {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
     // Should the main thread be stuck in a driver: the player ends with this process
-    std::thread::Builder::new().name("signals".into()).spawn(|| {
+    std::thread::Builder::new().name("signals".into()).spawn(move || {
         while !ENDING.load(SeqCst) {
-            Bell(SIGNAL.load(SeqCst)).wait(-1);
+            Bell(listens.as_raw_fd()).wait();
         }
         wake();
         std::thread::sleep(Duration::from_millis(3500));
@@ -835,7 +836,7 @@ impl Window {
 
     fn turns(&mut self) {
         // What the player says in one turn has an end, so that the window goes on whatever it does
-        const MOST_MESSAGES: usize = 1024;
+        const MESSAGES_TIME: Duration = Duration::from_millis(10);
         let mut more = false;
         while self.running && !ENDING.load(SeqCst) && !inside::GONE.load(SeqCst) {
             self.run_script();
@@ -857,7 +858,8 @@ impl Window {
             self.actions();
             WOKEN.store(false, SeqCst);
             more = true;
-            for _ in 0..MOST_MESSAGES {
+            let began = Instant::now();
+            while more && began.elapsed() < MESSAGES_TIME {
                 match self.child.next() {
                     Next::Message(message) => self.message(message),
                     Next::Nothing => more = false,
@@ -865,9 +867,6 @@ impl Window {
                         self.gone();
                         more = false;
                     }
-                }
-                if !more {
-                    break;
                 }
             }
             if !self.running {

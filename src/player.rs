@@ -177,6 +177,10 @@ pub fn run() -> ! {
     if start.test == "flood" {
         crate::escape::flood();
     }
+    #[cfg(feature = "escape")]
+    if start.test == "bell" {
+        crate::escape::bell();
+    }
 
     memory::limit(start.memory << 30);
     let status = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| play(&start, &folder, wide)));
@@ -300,14 +304,6 @@ fn turns(game: &mut dyn Game, pictures: &Mutex<Shared>) {
     }
 }
 
-/// Lets the sound thread go on, or stand still
-pub fn set_playing(playing: &AtomicBool, on: bool) {
-    playing.store(on, Release);
-    if on {
-        Bell(BELL).ring();
-    }
-}
-
 /// Keeps the ring of sound filled, a little ahead of what is played. `mix` fills a buffer of two channels.
 pub fn sound_thread(mut sound: crate::wire::Sound, playing: Arc<AtomicBool>, mut mix: impl FnMut(&mut [f32]) + Send + 'static) {
     const AHEAD: u32 = 1764; // 40 ms
@@ -318,9 +314,9 @@ pub fn sound_thread(mut sound: crate::wire::Sound, playing: Arc<AtomicBool>, mut
                 buffer.fill(0.0);
                 mix(&mut buffer);
                 sound.write(&buffer);
-            } else {
-                // It rings when some of it was played, and when it is to go on
-                Bell(BELL).wait(-1);
+            } else if !Bell(BELL).wait() {
+                // (it rings each time that some was played, which is all the time but while the game is paused)
+                return;
             }
         }
     };

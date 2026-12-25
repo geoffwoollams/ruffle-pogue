@@ -142,12 +142,27 @@ pub fn run() -> ! {
     std::process::exit(0)
 }
 
-/// One that never stops talking: the window still does what it is told to
+/// One that never stops talking, and has much written: the window still does what it is told to
 pub fn flood() -> ! {
+    use crate::wire::FromPlayer;
+    crate::player::tell(FromPlayer::Ready { width: 320, height: 240 });
+    for turn in 0u64.. {
+        crate::player::tell(FromPlayer::Save { name: "flood".into(), size: 8 });
+        crate::player::tell(FromPlayer::SaveMore(turn.to_le_bytes().into()));
+    }
+    unreachable!()
+}
+
+/// One that does what it can to hold who rings its bell
+pub fn bell() -> ! {
     crate::player::tell(crate::wire::FromPlayer::Ready { width: 320, height: 240 });
-    let packet = crate::wire::FromPlayer::Cursor(crate::wire::Cursor::Hand).pack();
+    let much = u64::MAX - 1;
+    unsafe {
+        libc::fcntl(crate::player::BELL, libc::F_SETFL, 0);
+        libc::write(crate::player::BELL, (&raw const much).cast(), 8);
+    }
     loop {
-        noise_to_window(&packet);
+        std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }
 

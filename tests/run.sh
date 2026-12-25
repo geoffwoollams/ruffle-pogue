@@ -256,8 +256,10 @@ escapes() {
     program=$escape LP_FOLDER=$movies LP_SAVES=$work/escape/data/saves/$id RUFFLE_POGUE_TEST=escape play escape "$game" 1 <<< "3000 quit"
     logged escape "tried"; logged escape "noise sent"
     grep "GOT OUT" "$work/escape/data/log.txt" && bad "something got out" || ok
-    # one that never stops talking can't keep the window from what it is told
+    # one that never stops talking can't keep the window from what it is told, nor one that holds who wakes its sound
     program=$escape RUFFLE_POGUE_TEST=flood play flood "$game" 0 <<< "10 quit"; logged flood "^ended"
+    program=$escape RUFFLE_POGUE_TEST=bell play bell "$game" 0 <<< "30 menu
+90 quit"; logged bell "^ended"
     [ "$(find "$work/escape/data/saves" -type f ! -name '*.sol' ! -name .lock | wc -l)" = 0 ] && [ ! -e "$work/escape/escape" ] && ok || bad "files where there should be none"
 }
 # how often a thread of the program's has gone to sleep, by its name
@@ -282,13 +284,14 @@ P
 rests() {
     # while the menu holds the game nothing asks again and again whether there is something to do; and after it the sound goes on
     mkdir -p "$work/paused"
-    printf '60 menu\n%s press b 2\n' $((60 * (3 * slower + 6))) > "$work/paused/script"
+    printf '60 menu\n90 report\n120 report\n%s press b 2\n' $((60 * (3 * slower + 6))) > "$work/paused/script"
     env SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy HOME="$work/paused" RUFFLE_POGUE_DATA="$work/paused/data" RUFFLE_POGUE_SCRIPT="$work/paused/script" \
         "$program" launch "$game" --windowed > /dev/null 2>&1 &
     local pid=$! child before after start
     for ((i = 0; i < 300 * slower; i++)); do grep -qs "^ready" "$work/paused/data/log.txt" && break; sleep 0.1; done
     child=$(cat /proc/$pid/task/$pid/children); child=${child%% *}
-    sleep $((3 * slower))
+    for ((i = 0; i < 100 * slower; i++)); do grep -q "report:.*, paused" "$work/paused/data/log.txt" && break; sleep 0.1; done
+    sleep 1
     before="$(slept "$child" sound) $(slept $pid signals)"; sleep 2; after="$(slept "$child" sound) $(slept $pid signals)"
     [ "$(wc -w <<< "$before")" = 2 ] && [ "$before" = "$after" ] && ok || bad "paused: threads that wake: $before, then $after"
     for ((i = 0; i < 100 * slower; i++)); do [ "$(slept "$child" sound)" -gt $((${before% *} + 20)) ] && break; sleep 0.1; done

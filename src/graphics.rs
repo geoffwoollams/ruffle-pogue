@@ -24,7 +24,7 @@ impl Graphics {
             let instance = create_wgpu_instance(backend, wgpu::BackendOptions::default(), None);
             let power = if card == "saving" { wgpu::PowerPreference::LowPower } else { wgpu::PowerPreference::HighPerformance };
             if kind == Kind::Shockwave {
-                // (the same card as below)
+                // (asked for as below. Nothing is made on it)
                 let options = wgpu::RequestAdapterOptions { power_preference: power, ..Default::default() };
                 match futures::executor::block_on(instance.request_adapter(&options)) {
                     Ok(adapter) => return Ok(Self { descriptors: None, vendor: adapter.get_info().vendor, _instance: instance }),

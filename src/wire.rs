@@ -1,8 +1,8 @@
 //! What the window's process and the player's say to each other. The player runs the game's file, so the window's process
 //! takes nothing it says on trust: every size, number and text is checked here.
 //!
-//! Three things are shared: a socket with small messages, each one packet; memory with the pictures and the sound; and a
-//! counter that wakes the player's sound thread.
+//! Three things are shared: a socket with small messages, each one packet; memory with the pictures and the sound; and
+//! another socket that wakes the player's sound thread.
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -200,28 +200,26 @@ impl Sound {
     }
 }
 
-/// Wakes the player's sound thread, or waits as that thread.
+/// One end of a pair: ringing one wakes who waits at the other, now or as soon as it waits. Each has an end of its own, as what
+/// one process sets for a descriptor holds for all who share it: ringing never waits, whatever the other side does.
 #[derive(Clone, Copy)]
 pub struct Bell(pub RawFd);
 
 impl Bell {
-    pub fn create() -> io::Result<OwnedFd> {
-        unsafe { Ok(OwnedFd::from_raw_fd(check(libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK))?)) }
-    }
-
+    /// Also from a signal's handler
     pub fn ring(self) {
-        let one = 1u64;
-        unsafe { libc::write(self.0, (&raw const one).cast(), 8) };
+        // (with no room there are enough already)
+        unsafe { libc::send(self.0, [1u8].as_ptr().cast(), 1, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
     }
 
-    pub fn wait(self, milliseconds: i32) {
-        let mut poll = libc::pollfd { fd: self.0, events: libc::POLLIN, revents: 0 };
-        let mut count = 0u64;
-        unsafe {
-            if libc::poll(&mut poll, 1, milliseconds) > 0 {
-                libc::read(self.0, (&raw mut count).cast(), 8);
-            }
+    /// Waits until it is rung. False if the other side is gone
+    pub fn wait(self) -> bool {
+        let mut byte = [0];
+        let mut got = receive(self.0, &mut byte, true);
+        while let Got::Packet(_) = got {
+            got = receive(self.0, &mut byte, false);
         }
+        matches!(got, Got::Nothing)
     }
 }
 
@@ -610,5 +608,20 @@ mod tests {
         assert_eq!(heard, [0.5, 0.0, 1.0, -0.25, 7.0, 7.0, 7.0, 7.0]);
         into.written().store(u32::MAX / 2, Relaxed);
         assert_eq!(out.play(&mut heard), 0);
+    }
+
+    #[test]
+    fn a_bell_never_holds_who_rings_it() {
+        let (ours, theirs) = socket_pair().unwrap();
+        let (ring, wait) = (Bell(ours.as_raw_fd()), Bell(theirs.as_raw_fd()));
+        // nobody listens, and the other side has set its end to wait
+        unsafe { libc::fcntl(theirs.as_raw_fd(), libc::F_SETFL, 0) };
+        (0..10000).for_each(|_| ring.ring());
+        assert!(wait.wait());
+        assert!(matches!(receive(theirs.as_raw_fd(), &mut [0], false), Got::Nothing));
+        ring.ring();
+        assert!(wait.wait());
+        drop(ours);
+        assert!(!wait.wait());
     }
 }

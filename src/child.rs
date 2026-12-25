@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::common::log;
 use crate::player;
-use crate::wire::{Bell, FromPlayer, Got, PACKET, Shared, ToPlayer, plain, receive, send, socket_pair};
+use crate::wire::{FromPlayer, Got, PACKET, Shared, ToPlayer, plain, receive, send, socket_pair};
 
 /// Of the player that runs now, or 0: for a signal's handler
 pub static PLAYER: AtomicI32 = AtomicI32::new(0);
@@ -59,10 +59,10 @@ impl Child {
     pub fn start(start: &player::Start, wake: impl Fn() + Send + 'static) -> std::io::Result<Child> {
         let (socket, theirs) = socket_pair()?;
         let (shared, pictures) = Shared::create()?;
-        let bell = Bell::create()?;
+        let (bell, listens) = socket_pair()?;
         let mut command = command("player");
         command.stdout(Stdio::null()).stderr(Stdio::piped());
-        let fds = [(theirs.as_raw_fd(), player::SOCKET), (pictures.as_raw_fd(), player::PICTURES), (bell.as_raw_fd(), player::BELL)];
+        let fds = [(theirs.as_raw_fd(), player::SOCKET), (pictures.as_raw_fd(), player::PICTURES), (listens.as_raw_fd(), player::BELL)];
         unsafe {
             command.pre_exec(move || {
                 // First out of the way of the numbers they get
