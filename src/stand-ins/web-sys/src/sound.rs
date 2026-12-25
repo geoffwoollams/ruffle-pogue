@@ -411,7 +411,7 @@ impl AudioContext {
         StereoPannerNode::new(self)
     }
     pub fn decode_audio_data(&self, data: &ArrayBuffer) -> Result<Promise, JsValue> {
-        let decoded = js_sys::bytes(data).and_then(decode).map(|(rate, channels)| AudioBuffer::of(rate as f32, channels).into());
+        let decoded = js_sys::bytes(data).and_then(|data| decode(data.to_vec())).map(|(rate, channels)| AudioBuffer::of(rate as f32, channels).into());
         Ok(Promise::kept(decoded.ok_or_else(|| "it isn't a sound that is known".into())))
     }
 }

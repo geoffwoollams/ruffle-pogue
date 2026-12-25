@@ -140,7 +140,7 @@ it uses of a page is stood in for (src/stand-ins/).
  version = "1.0.27"
 --- a/vm-rust/src/host.rs
 +++ b/vm-rust/src/host.rs
-@@ -0,0 +1,297 @@
+@@ -0,0 +1,307 @@
 +//! For a program that plays movies without a page around them. What a page's scripts do for the player in a browser is done
 +//! here: files, timers, the turns of its event loop, drawing, and what the movie asks of the window.
 +
@@ -171,6 +171,7 @@ it uses of a page is stood in for (src/stand-ins/).
 +    static LOADED: RefCell<Option<Result<(), String>>> = const { RefCell::new(None) };
 +    static FAILED: Cell<bool> = const { Cell::new(false) };
 +    static QUIT: Cell<bool> = const { Cell::new(false) };
++    static POINTER: RefCell<Option<(String, Pointer)>> = const { RefCell::new(None) };
 +    static DRAWN: Cell<Option<Instant>> = const { Cell::new(None) };
 +}
 +
@@ -309,7 +310,12 @@ it uses of a page is stood in for (src/stand-ins/).
 +        let canvas = renderer.canvas();
 +        let (width, height, pixels) = read(canvas)?;
 +        let css = canvas.style().get_property_value("cursor").unwrap_or_default();
-+        Some(Frame { width, height, pixels, pointer: pointer(&css) })
++        // One that is a picture is read again only when it is another
++        let pointer = POINTER.with_borrow_mut(|last| match last {
++            Some((of, pointer)) if *of == css => pointer.clone(),
++            _ => last.insert((css.clone(), pointer(&css))).1.clone(),
++        });
++        Some(Frame { width, height, pixels, pointer })
 +    })
 +}
 +
@@ -323,7 +329,11 @@ it uses of a page is stood in for (src/stand-ins/).
 +    if let Some(gl) = gl {
 +        let (width, height, pixels) = gl.read_canvas()?;
 +        let row = width as usize * 4;
-+        return Some((width, height, pixels.chunks_exact(row).rev().flatten().copied().collect()));
++        let mut flipped = Vec::with_capacity(pixels.len());
++        for line in pixels.chunks_exact(row).rev() {
++            flipped.extend_from_slice(line);
++        }
++        return Some((width, height, flipped));
 +    }
 +    let flat = with_context::<CanvasRenderingContext2d>(canvas, "2d")?;
 +    let picture = flat.get_image_data(0.0, 0.0, canvas.width() as f64, canvas.height() as f64).ok()?;

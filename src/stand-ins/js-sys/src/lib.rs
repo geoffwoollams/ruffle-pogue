@@ -270,7 +270,11 @@ macro_rules! typed {
                 Self::make(Rc::new(RefCell::new(vec![0u8; length as usize * Self::SIZE])) as Bytes)
             }
             fn of(from: &[$kind]) -> Self {
-                Self::make(Rc::new(RefCell::new(from.iter().flat_map(|n| n.to_ne_bytes()).collect::<Vec<u8>>())) as Bytes)
+                Self::make(Rc::new(RefCell::new(Self::as_bytes(from).to_vec())) as Bytes)
+            }
+            fn as_bytes(from: &[$kind]) -> &[u8] {
+                // Numbers have no gaps in them, and any byte is one
+                unsafe { std::slice::from_raw_parts(from.as_ptr().cast(), size_of_val(from)) }
             }
             /// # Safety
             /// As safe as any: it is a copy here
@@ -298,9 +302,8 @@ macro_rules! typed {
             pub fn copy_from(&self, from: &[$kind]) {
                 if let Some(bytes) = self.native::<Bytes>() {
                     let mut bytes = bytes.borrow_mut();
-                    for (to, from) in bytes.chunks_exact_mut(Self::SIZE).zip(from) {
-                        to.copy_from_slice(&from.to_ne_bytes());
-                    }
+                    let count = (bytes.len() / Self::SIZE).min(from.len());
+                    bytes[..count * Self::SIZE].copy_from_slice(Self::as_bytes(&from[..count]));
                 }
             }
             pub fn set_index(&self, at: u32, value: $kind) {
@@ -311,7 +314,9 @@ macro_rules! typed {
                 }
             }
             pub fn get_index(&self, at: u32) -> $kind {
-                self.to_vec().get(at as usize).copied().unwrap_or_default()
+                let bytes = self.native::<Bytes>().map(|bytes| bytes.borrow());
+                let number = bytes.as_ref().and_then(|bytes| bytes.chunks_exact(Self::SIZE).nth(at as usize));
+                number.map(|n| <$kind>::from_ne_bytes(n.try_into().unwrap())).unwrap_or_default()
             }
         }
         impl From<&[$kind]> for $name {
@@ -333,8 +338,8 @@ typed! {
 }
 
 /// The bytes of an array or ArrayBuffer
-pub fn bytes(of: &JsValue) -> Option<Vec<u8>> {
-    of.native::<Bytes>().map(|bytes| bytes.borrow().clone())
+pub fn bytes(of: &JsValue) -> Option<std::cell::Ref<'_, Vec<u8>>> {
+    of.native::<Bytes>().map(|bytes| bytes.borrow())
 }
 
 // ---- the time
@@ -501,4 +506,30 @@ pub mod JSON {
 /// Runs a function that was given as a listener
 pub fn run(function: &JsValue, given: &[JsValue]) {
     let _ = Function::unchecked_from_js_ref(function).call(given);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_come_back_from_their_bytes() {
+        let array = Float32Array::from(&[1.5f32, -2.0, 0.25][..]);
+        assert_eq!((array.length(), array.byte_length()), (3, 12));
+        assert_eq!(array.to_vec(), [1.5, -2.0, 0.25]);
+        assert_eq!((array.get_index(1), array.get_index(3)), (-2.0, 0.0));
+        array.set_index(1, 7.0);
+        array.copy_from(&[3.0]);
+        assert_eq!(array.to_vec(), [3.0, 7.0, 0.25]);
+        array.copy_from(&[4.0; 9]);
+        assert_eq!(array.to_vec(), [4.0; 3]);
+        // another array on the same bytes, which don't come out even
+        let odd = Uint8Array::from(&[1u8, 0, 2, 0, 9][..]);
+        let words = Uint16Array::new(odd.buffer().as_ref());
+        assert_eq!(words.to_vec(), [1, 2]);
+        words.copy_from(&[5, 6, 7]);
+        assert_eq!(odd.to_vec(), [5, 0, 6, 0, 9]);
+        assert_eq!(words.get_index(2), 0);
+        assert_eq!(*bytes(&odd).unwrap(), [5, 0, 6, 0, 9]);
+    }
 }
