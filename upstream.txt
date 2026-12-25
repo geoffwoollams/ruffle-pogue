@@ -1,4 +1,4 @@
-# Whose source is in upstream/, which is built from, with patches/ over copies of ruffle's and dirplayer's: a name, where from, and the
+# Whose source is in upstream/, which is built from, with patches/ over copies of ruffle's, dirplayer's and SDL3's: a name, where from, and the
 # commit. Under each is what was left out of it, in .gitignore's way of writing: what isn't built or isn't wanted here. .git* is left out of all of them, as
 # those files would steer this repository's git.
 # scripts/update-source.sh writes the folder from this file, and the commits here.

@@ -1,0 +1,13 @@
+diff --git a/src/core/linux/SDL_udev.c b/src/core/linux/SDL_udev.c
+--- a/src/core/linux/SDL_udev.c
++++ b/src/core/linux/SDL_udev.c
+@@ -159,8 +159,7 @@
+         _this->syms.udev_monitor_filter_add_match_subsystem_devtype(_this->udev_mon, "video4linux", NULL);
+         _this->syms.udev_monitor_enable_receiving(_this->udev_mon);
+ 
+-        // Do an initial scan of existing devices
+-        SDL_UDEV_Scan();
++        // ruffle-pogue: no look at all devices here. Nobody listens yet, and those who need one ask for it once they do
+     }
+ 
+     _this->ref_count += 1;

@@ -18,6 +18,7 @@ for option; do
 done
 jobs=${JOBS:-$(nproc)}
 version=$(cat VERSION 2>/dev/null || git describe --tags --always --dirty 2>/dev/null || echo dev)
+sdl3=$(cat <(awk '$1 == "SDL3" {print $3}' upstream.txt) patches/SDL3/*.patch | sha256sum | cut -c1-12)
 [ -e build/prepared ] && [ -z "$(find patches upstream.txt -newer build/prepared)" ] || scripts/prepare.sh
 # an image is made again when its Dockerfile, or the image it starts from, is newer
 image() { # NAME FOLDER STAMP OLDER-THAN...
@@ -32,7 +33,7 @@ image ruffle-pogue-build docker build/image docker/Dockerfile
 mkdir -p dist build/cargo
 sed "s|FOLDER|$PWD/upstream/crates|" docker/crates.toml > build/cargo/config.toml
 for machine in $machines; do
-    name=ruffle-pogue-build program=dist/ruffle-pogue sdl=build/sdl-$machine options= tool=
+    name=ruffle-pogue-build program=dist/ruffle-pogue sdl=build/sdl-$machine-$sdl3 options= tool=
     if [ "$machine" = aarch64 ]; then
         name=ruffle-pogue-build-aarch64 program=dist/aarch64/ruffle-pogue options=-DCMAKE_TOOLCHAIN_FILE=$PWD/docker/aarch64/toolchain.cmake tool=aarch64-linux-gnu-
         image $name docker/aarch64 build/image-aarch64 docker/aarch64/Dockerfile build/image
