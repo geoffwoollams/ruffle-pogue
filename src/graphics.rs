@@ -83,7 +83,7 @@ impl Target {
         Self { texture, buffer, row, out }
     }
 
-    /// Waits for the picture, and copies it out
+    /// Waits for the picture, and copies it out if it is another than the last
     fn hand_over(&self, device: &wgpu::Device, index: wgpu::SubmissionIndex) {
         let all = self.buffer.slice(..);
         let (tell, told) = mpsc::channel();
@@ -98,11 +98,15 @@ impl Target {
         if let Ok(mapped) = all.get_mapped_range() {
             let (width, height) = (self.texture.width(), self.texture.height());
             let line = width as usize * 4;
-            self.out.lock().unwrap().put(width, height, |out| {
-                for (to, from) in out.chunks_exact_mut(line).zip(mapped.chunks(self.row as usize)) {
-                    to.copy_from_slice(&from[..line]);
-                }
-            });
+            let mut out = self.out.lock().unwrap();
+            // A game that stands still is drawn for each of its frames
+            if !out.same(width, height, |old| old.chunks_exact(line).zip(mapped.chunks(self.row as usize)).all(|(old, new)| *old == new[..line])) {
+                out.put(width, height, |out| {
+                    for (to, from) in out.chunks_exact_mut(line).zip(mapped.chunks(self.row as usize)) {
+                        to.copy_from_slice(&from[..line]);
+                    }
+                });
+            }
         }
         self.buffer.unmap();
     }

@@ -202,11 +202,14 @@ impl Game for Shockwave {
             self.cursor = cursor;
             tell(FromPlayer::Cursor(cursor));
         }
-        self.pictures.lock().unwrap().put(width, height, |out| {
-            for (to, from) in out.chunks_exact_mut(4).zip(frame.pixels.chunks_exact(4)) {
-                to.copy_from_slice(&[from[0], from[1], from[2], 255]);
-            }
-        });
+        for pixel in frame.pixels.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
+        let mut pictures = self.pictures.lock().unwrap();
+        // The stage is drawn many times a second, also while nothing on it moves
+        if !pictures.same(width, height, |old| old == frame.pixels) {
+            pictures.put(width, height, |out| out.copy_from_slice(&frame.pixels));
+        }
         true
     }
 

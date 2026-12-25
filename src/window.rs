@@ -205,7 +205,12 @@ struct Window {
     clicked: Option<(Instant, u8)>,
     last_turn: Instant,
 
+    /// since when, how many pictures came, and how many a second there were before
     fps: (Instant, u32, u32),
+    /// how many pictures were the same as the one before, up to that time
+    repeated: u32,
+    /// how many were not, in all
+    shown: u64,
     memory_at: Instant,
     items: usize,
 }
@@ -279,6 +284,7 @@ impl Window {
             FromPlayer::Picture => {
                 if let Some((width, height, pixels)) = self.child.shared.take() {
                     self.fps.1 += 1;
+                    self.shown += 1;
                     self.upload(width, height, pixels);
                     self.dirty = true;
                 }
@@ -801,8 +807,8 @@ impl Window {
                 },
                 "held" => log(format!("held: {:?} {:?}, {}", self.typed, self.padded, if self.menu_open() { "menu" } else { "game" })),
                 "report" => log(format!(
-                    "report: {} pictures a second, {} MB, beats {}, picture {}x{}, {}",
-                    self.fps.2, self.child.memory() >> 20, self.child.shared.beats(), self.picture_size.0, self.picture_size.1, if self.paused { "paused" } else { "running" }
+                    "report: {} pictures a second, {} shown, {} MB, beats {}, picture {}x{}, {}",
+                    self.fps.2, self.shown, self.child.memory() >> 20, self.child.shared.beats(), self.picture_size.0, self.picture_size.1, if self.paused { "paused" } else { "running" }
                 )),
                 other => log(format!("error script: {other}?")),
             }
@@ -863,7 +869,11 @@ impl Window {
                 self.dirty = true;
             }
             if self.fps.0.elapsed() >= Duration::from_secs(1) {
-                let count = (self.fps.1 as f32 / self.fps.0.elapsed().as_secs_f32()).round() as u32;
+                // (the player's number: any)
+                let repeated = self.child.shared.repeated();
+                let all = self.fps.1.saturating_add(repeated.wrapping_sub(self.repeated));
+                self.repeated = repeated;
+                let count = (all as f32 / self.fps.0.elapsed().as_secs_f32()).round() as u32;
                 self.dirty |= settings::on("show_fps") && count != self.fps.2;
                 self.fps = (Instant::now(), 0, count);
             }
@@ -1125,7 +1135,7 @@ pub fn play(launch: Launch) -> Result<(), Problem> {
             name, window, renderer, picture: null_mut(), picture_size: (0, 0), layers: [(null_mut(), 0); 3], layers_seen: vec![], pointer_picture, cursors, overlay, helper,
             child, saves, speaker, input, script, size, asked: (first.w as u32, first.h as u32), ready: None, running: true, outcome: Ok(()), paused: false,
             dirty: true, typed: BTreeSet::new(), padded: BTreeSet::new(), repeat: None, cursor: Cursor::Arrow, pointer: (0.5, 0.5), pointer_drawn: false,
-            pointer_at: now, pointer_hidden: false, pointer_left: true, clicked: None, last_turn: now, fps: (now, 0, 0), memory_at: now, items: 0,
+            pointer_at: now, pointer_hidden: false, pointer_left: true, clicked: None, last_turn: now, fps: (now, 0, 0), repeated: 0, shown: 0, memory_at: now, items: 0,
         };
         all.set_volume(volume);
         if let Some(speaker) = &all.speaker {

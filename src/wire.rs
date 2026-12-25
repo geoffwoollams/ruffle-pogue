@@ -34,6 +34,10 @@ pub struct Shared {
     base: *mut u8,
     /// which picture is this side's
     mine: usize,
+    /// The player: the picture it handed over last, which stays as it is until the next
+    latest: Option<usize>,
+    /// The player: there is a picture that the window hasn't been told of
+    pub untold: bool,
 }
 
 unsafe impl Send for Shared {}
@@ -66,7 +70,7 @@ impl Shared {
         if base == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        Ok(Shared { base: base.cast(), mine: 0 })
+        Ok(Shared { base: base.cast(), mine: 0, latest: None, untold: false })
     }
 
     fn at(&self, word: usize) -> &AtomicU32 {
@@ -86,7 +90,29 @@ impl Shared {
         fill(unsafe { std::slice::from_raw_parts_mut(self.picture(self.mine), width as usize * height as usize * 4) });
         self.at(8 + self.mine * 2).store(width, Relaxed);
         self.at(9 + self.mine * 2).store(height, Relaxed);
+        (self.latest, self.untold) = (Some(self.mine), true);
         self.mine = (self.at(0).swap(self.mine as u32 | FRESH, AcqRel) & 3) as usize % SLOTS;
+    }
+
+    /// The player: whether a new picture is the one it handed over last, so that there is nothing to hand over. It counts as
+    /// one that was drawn.
+    pub fn same(&self, width: u32, height: u32, is: impl FnOnce(&[u8]) -> bool) -> bool {
+        let Some(latest) = self.latest else { return false };
+        if (self.at(8 + latest * 2).load(Relaxed), self.at(9 + latest * 2).load(Relaxed)) != (width, height) {
+            return false;
+        }
+        assert!(width <= MOST_WIDTH && height <= MOST_HEIGHT);
+        // The other side only reads it
+        let same = is(unsafe { std::slice::from_raw_parts(self.picture(latest), width as usize * height as usize * 4) });
+        if same {
+            self.at(2).fetch_add(1, Relaxed);
+        }
+        same
+    }
+
+    /// How many were the same
+    pub fn repeated(&self) -> u32 {
+        self.at(2).load(Relaxed)
     }
 
     /// The window: the latest picture, if there is one it hasn't seen. The pixels are the player's to change even now, so
@@ -561,6 +587,11 @@ mod tests {
                 assert!(window.take().is_none());
             }
         }
+        // one that is the same as the last isn't handed over
+        assert!(player.untold);
+        assert!(player.same(3, 2, |old| old == [19; 24]));
+        assert!(!player.same(3, 2, |old| old == [18; 24]) && !player.same(2, 3, |_| true));
+        assert_eq!(window.repeated(), 1);
         // whatever the player writes there, what is read stays inside
         for word in 0..64 {
             player.at(word).store(u32::MAX, Relaxed);

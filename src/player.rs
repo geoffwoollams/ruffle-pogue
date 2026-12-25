@@ -93,7 +93,7 @@ pub trait Game {
     fn tick(&mut self, time: Duration);
     /// How long nothing will happen by itself
     fn rest(&self) -> Duration;
-    /// Draws, if anything changed since the last time or `all` is true. Says whether it did
+    /// Draws, if anything may have changed since the last time or `all` is true. Says whether it did
     fn draw(&mut self, all: bool) -> bool;
     /// Sends what it has to save
     fn save(&mut self);
@@ -272,9 +272,15 @@ fn turns(game: &mut dyn Game, pictures: &Mutex<Shared>) {
         }
         if game.draw(all) {
             all = false;
-            send(SOCKET, &FromPlayer::Picture.pack(), false);
         }
-        pictures.lock().unwrap().beat();
+        {
+            let mut pictures = pictures.lock().unwrap();
+            // Without room for the message it is sent with a later turn
+            if pictures.untold && send(SOCKET, &FromPlayer::Picture.pack(), false) {
+                pictures.untold = false;
+            }
+            pictures.beat();
+        }
         if game.over() {
             game.save();
             return;
