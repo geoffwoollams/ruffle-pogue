@@ -4,10 +4,11 @@
 use sdl3_sys::everything::*;
 use std::collections::BTreeSet;
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::os::fd::IntoRawFd;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::*};
 use std::time::{Duration, Instant};
 
 use crate::child::{self, Child, Next, PLAYER};
@@ -34,6 +35,8 @@ const FIRST_ITEM: u32 = 100;
 
 /// Told to end, by a signal
 static ENDING: AtomicBool = AtomicBool::new(false);
+/// The bell that a signal rings
+static SIGNAL: AtomicI32 = AtomicI32::new(-1);
 static WAKE: AtomicU32 = AtomicU32::new(0);
 static WOKEN: AtomicBool = AtomicBool::new(false);
 
@@ -65,9 +68,16 @@ unsafe fn limit_libdecor() {
 
 extern "C" fn end(_: c_int) {
     ENDING.store(true, SeqCst);
+    // (what is interrupted may be about to look at its own error)
+    unsafe {
+        let error = *libc::__errno_location();
+        Bell(SIGNAL.load(SeqCst)).ring();
+        *libc::__errno_location() = error;
+    }
 }
 
-fn signals() {
+fn signals() -> std::io::Result<()> {
+    SIGNAL.store(Bell::create()?.into_raw_fd(), SeqCst);
     unsafe {
         for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
             libc::signal(signal, end as extern "C" fn(c_int) as libc::sighandler_t);
@@ -75,10 +85,11 @@ fn signals() {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
     // Should the main thread be stuck in a driver: the player ends with this process
-    std::thread::spawn(|| {
+    std::thread::Builder::new().name("signals".into()).spawn(|| {
         while !ENDING.load(SeqCst) {
-            std::thread::sleep(Duration::from_millis(100));
+            Bell(SIGNAL.load(SeqCst)).wait(-1);
         }
+        wake();
         std::thread::sleep(Duration::from_millis(3500));
         log("error the window doesn't answer, and is ended by force");
         let player = PLAYER.load(SeqCst);
@@ -88,11 +99,16 @@ fn signals() {
             }
             libc::_exit(0)
         }
-    });
+    })?;
+    Ok(())
 }
 
-/// From another thread: there is something to read
+/// From another thread: there is something to read, or it is told to end
 fn wake() {
+    // (nothing waits before SDL has begun)
+    if WAKE.load(SeqCst) == 0 {
+        return;
+    }
     if !WOKEN.swap(true, SeqCst) {
         unsafe {
             let mut event = SDL_Event { r#type: WAKE.load(SeqCst) };
@@ -1017,7 +1033,7 @@ pub fn play(launch: Launch) -> Result<(), Problem> {
     };
     common::start_log();
     log(format!("ruffle-pogue {}", env!("RUFFLE_POGUE_VERSION")));
-    signals();
+    signals().map_err(|e| problem("crashed", format!("the player can't be started: {e}")))?;
 
     let number = |name: &str, or: u64| game[name].as_u64().unwrap_or(or).clamp(1, 8192) as u32;
     let size = (number("width", 640), number("height", 480));

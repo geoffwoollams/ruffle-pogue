@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use vm_rust::host::{self, Pointer};
@@ -11,7 +11,7 @@ use vm_rust::host::{self, Pointer};
 use crate::fonts::Fonts;
 use crate::keys::SHIFT;
 use crate::place::{Place, short};
-use crate::player::{Game, Setting, send_save, sound_thread, tell};
+use crate::player::{Game, Setting, send_save, set_playing, sound_thread, tell};
 use crate::wire::{Cursor, FromPlayer, Key, MOST_HEIGHT, MOST_WIDTH, Shared, ToPlayer};
 
 /// How the virtual machine names what a game keeps
@@ -143,7 +143,7 @@ impl Game for Shockwave {
                     _ => {}
                 }
             }
-            ToPlayer::Pause(on) => self.playing.store(!on, Relaxed),
+            ToPlayer::Pause(on) => set_playing(&self.playing, !on),
             ToPlayer::Focus(false) => {
                 for (place, name) in std::mem::take(&mut self.down) {
                     vm_rust::key_up(name, describe(&Key { down: false, place, code: 0, modifiers: 0 }, None).0);

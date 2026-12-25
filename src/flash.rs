@@ -27,7 +27,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -38,7 +38,7 @@ use crate::fonts::{self, Fonts};
 use crate::graphics::Target;
 use crate::keys::{CONTROL, SHIFT};
 use crate::place::{Place, short};
-use crate::player::{Game, Setting, send_save, sound_thread, tell};
+use crate::player::{Game, Setting, send_save, set_playing, sound_thread, tell};
 use crate::wire::{Cursor, FromPlayer, Key, SOUND_RATE, ToPlayer};
 
 pub const QUALITIES: [&str; 5] = ["low", "medium", "high", "best", "game"];
@@ -278,10 +278,10 @@ impl AudioBackend for SoundBackend {
     impl_audio_mixer_backend!(mixer);
 
     fn play(&mut self) {
-        self.playing.store(true, Relaxed);
+        set_playing(&self.playing, true);
     }
     fn pause(&mut self) {
-        self.playing.store(false, Relaxed);
+        set_playing(&self.playing, false);
     }
 }
 

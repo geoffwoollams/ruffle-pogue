@@ -296,18 +296,27 @@ fn turns(game: &mut dyn Game, pictures: &Mutex<Shared>) {
     }
 }
 
+/// Lets the sound thread go on, or stand still
+pub fn set_playing(playing: &AtomicBool, on: bool) {
+    playing.store(on, Release);
+    if on {
+        Bell(BELL).ring();
+    }
+}
+
 /// Keeps the ring of sound filled, a little ahead of what is played. `mix` fills a buffer of two channels.
 pub fn sound_thread(mut sound: crate::wire::Sound, playing: Arc<AtomicBool>, mut mix: impl FnMut(&mut [f32]) + Send + 'static) {
     const AHEAD: u32 = 1764; // 40 ms
     let work = move || {
         let mut buffer = [0f32; 512];
         loop {
-            if playing.load(Relaxed) && sound.waiting() < AHEAD {
+            if playing.load(Acquire) && sound.waiting() < AHEAD {
                 buffer.fill(0.0);
                 mix(&mut buffer);
                 sound.write(&buffer);
             } else {
-                Bell(BELL).wait(20);
+                // It rings when some of it was played, and when it is to go on
+                Bell(BELL).wait(-1);
             }
         }
     };

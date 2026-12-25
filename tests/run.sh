@@ -258,6 +258,43 @@ escapes() {
     grep "GOT OUT" "$work/escape/data/log.txt" && bad "something got out" || ok
     [ "$(find "$work/escape/data/saves" -type f ! -name '*.sol' ! -name .lock | wc -l)" = 0 ] && [ ! -e "$work/escape/escape" ] && ok || bad "files where there should be none"
 }
+# how often a thread of the program's has gone to sleep, by its name
+slept() { # PROCESS THREAD
+    local each
+    for each in /proc/"$1"/task/*; do [ "$(cat "$each/comm")" = "$2" ] && awk '/^voluntary/ { print $2 }' "$each/status"; done
+}
+stills() {
+    # a picture that is the same as the last isn't shown again, and the number of them is what was drawn
+    for each in game.swf game.dcr; do
+        play "still-$each" "$movies/$each" 0 <<< "120 report
+300 report
+301 quit"
+        python3 -I - "$work/still-$each/data/log.txt" <<'P' && ok || bad "still-$each: a still picture is shown again"
+import re, sys
+said = re.findall(r"report: (\d+) pictures a second, (\d+) shown", open(sys.argv[1]).read())
+(_, before), (rate, after) = said
+sys.exit(not (int(rate) >= 3 and 1 <= int(before) and int(after) - int(before) <= 1))
+P
+    done
+}
+rests() {
+    # while the menu holds the game nothing asks again and again whether there is something to do; and after it the sound goes on
+    mkdir -p "$work/paused"
+    printf '60 menu\n%s press b 2\n' $((60 * (3 * slower + 6))) > "$work/paused/script"
+    env SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy HOME="$work/paused" RUFFLE_POGUE_DATA="$work/paused/data" RUFFLE_POGUE_SCRIPT="$work/paused/script" \
+        "$program" launch "$game" --windowed > /dev/null 2>&1 &
+    local pid=$! child before after start
+    for ((i = 0; i < 300 * slower; i++)); do grep -qs "^ready" "$work/paused/data/log.txt" && break; sleep 0.1; done
+    child=$(cat /proc/$pid/task/$pid/children); child=${child%% *}
+    sleep $((3 * slower))
+    before="$(slept "$child" sound) $(slept $pid signals)"; sleep 2; after="$(slept "$child" sound) $(slept $pid signals)"
+    [ "$(wc -w <<< "$before")" = 2 ] && [ "$before" = "$after" ] && ok || bad "paused: threads that wake: $before, then $after"
+    for ((i = 0; i < 100 * slower; i++)); do [ "$(slept "$child" sound)" -gt $((${before% *} + 20)) ] && break; sleep 0.1; done
+    [ "$(slept "$child" sound)" -gt $((${before% *} + 20)) ] && ok || bad "paused: no sound after it"
+    start=$SECONDS; kill -TERM $pid; wait $pid
+    [ $? = 0 ] && [ $((SECONDS - start)) -lt $((3 * slower)) ] && ok || bad "paused: told to end"
+    DATA=$work/paused/data logged paused "told to end"; DATA=$work/paused/data unlogged paused "by force"
+}
 shockwave() {
     info game.dcr 'd[0]["kind"], d[0]["width"], d[0]["height"], d[0]["version"], d[0]["projector"], d[0]["id"][:4]' "('shockwave', 320, 240, 8, False, 'DCR-')"
     info projector-dcr.exe 'd[0]["kind"], d[0]["projector"]' "('shockwave', True)"
@@ -329,10 +366,10 @@ within() {
     for ((i = 0; i < ${wrong:-1}; i++)); do echo bad >> "$count"; done
 }
 part 1 looks; part 2 plays; part 3 sizes; part 4 harms; part 5 fills; part 6 floods; part 7 wrongs; part 8 escapes; part 9 shockwave
-part 0 within; part 10 late
+part 0 within; part 10 late; part 11 stills; part 12 rests
 wait
 count=$work/all.count
-for log in "$work"/{?,10}.log; do
+for log in "$work"/{?,1?}.log; do
     [ -e "$log" ] || continue
     cat "$log"
     [ "$(tail -1 "${log%.log}.count")" = end ] || bad "$(basename "$log") has no end"
