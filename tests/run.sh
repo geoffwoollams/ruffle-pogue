@@ -319,6 +319,16 @@ calm() {
     [ $((after - before)) -gt 30 ] && [ $((after - before)) -lt 1500 ] && ok || bad "calm: wakes $((after - before)) times in 3 s"
     kill -TERM $pid; wait $pid; [ $? = 0 ] && ok || bad "calm: told to end"
 }
+silent() {
+    # without anything to play it on, the sound goes on all the same, as a game can wait for its end
+    local pid child before
+    begin silent "$game" nonsense < /dev/null
+    logged silent "warning no sound"
+    before=$(slept "$child" sound)
+    for ((i = 0; i < 50 * slower; i++)); do [ "$(slept "$child" sound)" -gt $((before + 50)) ] && break; sleep 0.1; done
+    [ "$(slept "$child" sound)" -gt $((before + 50)) ] && ok || bad "silent: the sound stands still"
+    kill -TERM $pid; wait $pid; [ $? = 0 ] && ok || bad "silent: told to end"
+}
 shockwave() {
     info game.dcr 'd[0]["kind"], d[0]["width"], d[0]["height"], d[0]["version"], d[0]["projector"], d[0]["id"][:4]' "('shockwave', 320, 240, 8, False, 'DCR-')"
     info projector-dcr.exe 'd[0]["kind"], d[0]["projector"]' "('shockwave', True)"
@@ -390,7 +400,7 @@ within() {
     for ((i = 0; i < ${wrong:-1}; i++)); do echo bad >> "$count"; done
 }
 part 1 looks; part 2 plays; part 3 sizes; part 4 harms; part 5 fills; part 6 floods; part 7 wrongs; part 8 escapes; part 9 shockwave
-part 0 within; part 10 late; part 11 stills; part 12 rests; part 13 calm
+part 0 within; part 10 late; part 11 stills; part 12 rests; part 13 calm; part 14 silent
 wait
 count=$work/all.count
 for log in "$work"/{?,1?}.log; do

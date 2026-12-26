@@ -151,18 +151,27 @@ impl Speaker {
     fn open(child: &Child) -> Option<Speaker> {
         let mut source = Box::new((child.shared.sound(), child.bell()));
         let spec = SDL_AudioSpec { format: SDL_AUDIO_F32, channels: 2, freq: SOUND_RATE as c_int };
-        let stream = unsafe {
+        let mut open = || unsafe {
             if !SDL_InitSubSystem(SDL_INIT_AUDIO) {
-                null_mut()
-            } else {
-                SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, Some(fill), (&raw mut *source).cast())
+                return null_mut();
             }
+            let stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, Some(fill), (&raw mut *source).cast());
+            if stream.is_null() {
+                let error = SDL_GetError();
+                let error = CStr::from_ptr(error).to_owned();
+                SDL_QuitSubSystem(SDL_INIT_AUDIO);
+                SDL_SetError(c"%s".as_ptr(), error.as_ptr());
+            }
+            stream
         };
+        let mut stream = open();
         if stream.is_null() {
             log(format!("warning no sound: {}", sdl_error()));
-            return None;
+            // One that nobody hears takes the time that a real one would: a game can wait for the end of a sound
+            unsafe { SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, c"dummy".as_ptr(), SDL_HINT_OVERRIDE) };
+            stream = open();
         }
-        Some(Speaker { stream, _source: source })
+        (!stream.is_null()).then_some(Speaker { stream, _source: source })
     }
 }
 
