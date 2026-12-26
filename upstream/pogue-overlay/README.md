@@ -36,7 +36,7 @@ These variables change it:
 | `POGUE_OVERLAY_DISCONNECT` | when a controller is lost: `1` opens the menu, `pause` also pauses the game, `0` does nothing |
 | `POGUE_OVERLAY_THEME` | the bar: `light`, `dark` or `auto` |
 | `POGUE_OVERLAY_MOTION` | `0`: nothing slides or moves |
-| `POGUE_OVERLAY_TIME_LEFT` | a file with the moment the player's time is over, in milliseconds since the computer started; the menu shows the minutes that are left, also when the file changes |
+| `POGUE_OVERLAY_TIME_LEFT` | a file with the moment the player's time is over, in milliseconds since the computer started; the menu shows the minutes that are left, also when the file changes; or the word `unlimited`, which it shows too |
 | `POGUE_OVERLAY_FONT` | a font file for characters the built-in ones lack, before the system's |
 
 ## Licence

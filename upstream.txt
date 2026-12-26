@@ -65,7 +65,7 @@ SDL3 https://github.com/libsdl-org/SDL.git 147a8ee32dbf9ac02f3794964490687b6bbda
 # which Cargo asks for all the same, with empty files for their source. The others are without their tests, examples, documents and programs
 # already built. Cargo's list of checksums is empty in all (scripts/thin-crates.py).
 crates https://crates.io src/Cargo.lock
-pogue-overlay https://github.com/geoffwoollams/pogue-overlay.git 2240568775fd846048b4ee873a9d3128fc6dd491
+pogue-overlay https://github.com/geoffwoollams/pogue-overlay.git e922f367ab65482149282882be9b4fa323c6eab2
     # not built
     /core/examples/
     /demo/
