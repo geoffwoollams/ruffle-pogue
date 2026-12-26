@@ -216,6 +216,11 @@ struct Window {
     outcome: Result<(), Problem>,
     paused: bool,
     dirty: bool,
+    /// Nobody can see the window: there is nothing to draw. And a picture that came meanwhile
+    unseen: bool,
+    late: bool,
+    /// It has to be drawn once all the same: it has another size, which a desktop may show small
+    exposed: bool,
 
     /// keys and mouse buttons of the keyboard and mouse themselves, and of the controllers
     typed: BTreeSet<Press>,
@@ -310,14 +315,8 @@ impl Window {
                 log(format!("ready: {width}x{height}"));
                 self.tell_size();
             }
-            FromPlayer::Picture => {
-                if let Some((width, height, pixels)) = self.child.shared.take() {
-                    self.fps.1 += 1;
-                    self.shown += 1;
-                    self.upload(width, height, pixels);
-                    self.dirty = true;
-                }
-            }
+            FromPlayer::Picture if self.unseen => self.late = true,
+            FromPlayer::Picture => self.take_picture(),
             FromPlayer::Cursor(cursor) => {
                 self.cursor = cursor;
                 self.show_cursor();
@@ -344,6 +343,29 @@ impl Window {
             }
             FromPlayer::Ended => self.running = false,
         }
+    }
+
+    fn take_picture(&mut self) {
+        self.late = false;
+        if let Some((width, height, pixels)) = self.child.shared.take() {
+            self.fps.1 += 1;
+            self.shown += 1;
+            self.upload(width, height, pixels);
+            self.dirty = true;
+        }
+    }
+
+    /// The desktop says so of a window that is minimised, on another desktop or behind others. (Another program's window that this
+    /// one is in says nothing.) Whether it is minimised isn't asked, as Wayland doesn't say when it no longer is.
+    fn look_if_seen(&mut self) {
+        self.unseen = unsafe { SDL_GetWindowFlags(self.window) } & SDL_WINDOW_OCCLUDED != 0 && inside::parent().is_none();
+        if self.late && self.seen() {
+            self.take_picture();
+        }
+    }
+
+    fn seen(&self) -> bool {
+        !self.unseen || self.exposed
     }
 
     fn upload(&mut self, width: u32, height: u32, pixels: *const u8) {
@@ -506,6 +528,7 @@ impl Window {
             }
         }
         let taken = unsafe { pogue_overlay_sdl3_event(self.helper, event) };
+        self.exposed |= kind == SDL_EVENT_WINDOW_EXPOSED;
         match kind {
             SDL_EVENT_WINDOW_EXPOSED | SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED | SDL_EVENT_WINDOW_RESIZED | SDL_EVENT_RENDER_TARGETS_RESET => self.dirty = true,
             SDL_EVENT_WINDOW_FOCUS_LOST => {
@@ -650,7 +673,10 @@ impl Window {
         }
     }
 
-    fn screenshot(&self) -> bool {
+    fn screenshot(&mut self) -> bool {
+        if self.late {
+            self.take_picture();
+        }
         let folder = [SDL_FOLDER_SCREENSHOTS, SDL_FOLDER_PICTURES].iter().map(|f| text(unsafe { SDL_GetUserFolder(*f) })).find(|f| !f.is_empty());
         let folder = folder.map_or_else(|| data_folder().join("screenshots"), PathBuf::from);
         let _ = std::fs::create_dir_all(&folder);
@@ -739,7 +765,7 @@ impl Window {
             }
             SDL_RenderPresent(renderer);
         }
-        self.dirty = false;
+        (self.dirty, self.exposed) = (false, false);
     }
 
     fn draw_number(&self, number: u32) {
@@ -867,7 +893,10 @@ impl Window {
                     wait = wait.min(8);
                 }
                 let mut event: SDL_Event = std::mem::zeroed();
-                if !self.dirty && !more && SDL_WaitEventTimeout(&mut event, wait) {
+                if self.unseen {
+                    wait = wait.max(50);
+                }
+                if !(self.dirty && self.seen()) && !more && SDL_WaitEventTimeout(&mut event, wait) {
                     self.event(&event);
                 }
                 while SDL_PollEvent(&mut event) {
@@ -892,6 +921,7 @@ impl Window {
             if !self.running {
                 break;
             }
+            self.look_if_seen();
             self.child.flush();
             self.tell_size();
             let time = self.last_turn.elapsed().as_secs_f32().min(0.05);
@@ -928,7 +958,7 @@ impl Window {
                 }
             }
             let layers = self.update_layers();
-            if self.dirty {
+            if self.dirty && self.seen() {
                 self.draw(&layers, None);
             }
         }
@@ -1200,7 +1230,7 @@ pub fn play(launch: Launch) -> Result<(), Problem> {
         let mut all = Window {
             name, window, renderer, picture: null_mut(), picture_size: (0, 0), layers: [(null_mut(), 0); 3], layers_seen: vec![], pointer_picture, cursors, overlay, helper,
             child, saves, speaker, input, script, size, asked: (first.w as u32, first.h as u32), ready: None, running: true, outcome: Ok(()), paused: false,
-            dirty: true, typed: BTreeSet::new(), padded: BTreeSet::new(), repeat: None, cursor: Cursor::Arrow, pointer: (0.5, 0.5), pointer_drawn: false,
+            dirty: true, unseen: false, late: false, exposed: false, typed: BTreeSet::new(), padded: BTreeSet::new(), repeat: None, cursor: Cursor::Arrow, pointer: (0.5, 0.5), pointer_drawn: false,
             pointer_at: now, pointer_hidden: false, pointer_left: true, clicked: None, last_turn: now, fps: (now, 0, 0), repeated: 0, shown: 0, memory_at: now, items: 0, new_volume: None,
         };
         all.set_volume(volume);

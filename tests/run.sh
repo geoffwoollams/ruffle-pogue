@@ -389,18 +389,20 @@ late() { # the window's first event is read by another thread before libdecor, w
 61 quit"; shows late 1 400000
     [ -s "$work/late/late" ] && ok || bad "nothing was late"
 }
-within() {
-    command -v xvfb-run > /dev/null || { echo "(no xvfb-run for a window in a window)"; return; }
-    mkdir -m 700 "$work/part"
-    local said; said=$(env WAYLAND_DISPLAY=/nonexistent SDL_VIDEO_DRIVER=x11 XDG_RUNTIME_DIR="$work/part" DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent \
-        xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I tests/part.py "$program" "$game" "$work/part" "$slower")
+on_x11() { # TEST FOLDER: one in Python, on a hidden display, whose last line is how many were right and how many wrong
+    command -v xvfb-run > /dev/null || { echo "(no xvfb-run for a window on X11)"; return; }
+    mkdir -m 700 "$work/$2"
+    local said; said=$(env WAYLAND_DISPLAY=/nonexistent SDL_VIDEO_DRIVER=x11 XDG_RUNTIME_DIR="$work/$2" DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent \
+        xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I "tests/$1" "$program" "$game" "$work/$2" "$slower")
     grep -v '^[0-9]* [0-9]*$' <<< "$said"
     local right wrong; read -r right wrong <<< "$(tail -1 <<< "$said")"
     for ((i = 0; i < ${right:-0}; i++)); do ok; done
     for ((i = 0; i < ${wrong:-1}; i++)); do echo bad >> "$count"; done
 }
+within() { on_x11 part.py part; }
+unseen() { on_x11 unseen.py unseen; }
 part 1 looks; part 2 plays; part 3 sizes; part 4 harms; part 5 fills; part 6 floods; part 7 wrongs; part 8 escapes; part 9 shockwave
-part 0 within; part 10 late; part 11 stills; part 12 rests; part 13 calm; part 14 silent
+part 0 within; part 10 late; part 11 stills; part 12 rests; part 13 calm; part 14 silent; part 15 unseen
 wait
 count=$work/all.count
 for log in "$work"/{?,1?}.log; do
