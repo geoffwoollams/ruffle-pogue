@@ -1,10 +1,13 @@
 //! A game's saves. The player's process can only read them: what a game saves it sends, and it is written here, in the
 //! window's process, under a name and up to a size that this side decides.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::common::{data_folder, log, read_file, write_file};
@@ -65,13 +68,132 @@ pub fn read_all(folder: &Path) -> HashMap<String, Vec<u8>> {
     all
 }
 
+/// A file to write, or to remove
+#[derive(Clone)]
+struct Job {
+    file: PathBuf,
+    data: Option<Arc<Vec<u8>>>,
+    number: u64,
+    /// It went wrong, now or before: it is tried again after the next that goes well, and at the end
+    failed: bool,
+    tried: bool,
+}
+
+/// At most one for each file, in the order they came in. One stays until it is done
+#[derive(Default)]
+struct Jobs {
+    all: Vec<Job>,
+    last: u64,
+    over: bool,
+}
+
+impl Jobs {
+    fn left(&self) -> usize {
+        self.all.iter().filter(|j| !j.failed).count()
+    }
+}
+
+/// How many are still to be tried, and how many have been
+static LEFT: AtomicUsize = AtomicUsize::new(0);
+static TRIED: AtomicUsize = AtomicUsize::new(0);
+
+/// For who ends the program by force: a slow disk gets the time it needs, as long as it goes on, but no more than half a minute
+pub fn wait_while_written() {
+    for _ in 0..15 {
+        let before = TRIED.load(SeqCst);
+        if LEFT.load(SeqCst) == 0 {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        if TRIED.load(SeqCst) == before {
+            return;
+        }
+    }
+}
+
+/// What a thread of its own does, as a disk can take long
+struct Writer {
+    jobs: Mutex<Jobs>,
+    changed: Condvar,
+    folder: PathBuf,
+}
+
+impl Writer {
+    fn jobs(&self) -> MutexGuard<'_, Jobs> {
+        self.jobs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn add(&self, file: PathBuf, data: Option<Arc<Vec<u8>>>) {
+        let mut jobs = self.jobs();
+        jobs.last += 1;
+        let number = jobs.last;
+        jobs.all.retain(|j| j.file != file);
+        jobs.all.push(Job { file, data, number, failed: false, tried: false });
+        LEFT.store(jobs.left(), SeqCst);
+        self.changed.notify_all();
+    }
+
+    fn work(&self) {
+        let mut jobs = self.jobs();
+        loop {
+            let Some(job) = jobs.all.iter().find(|j| !j.failed).cloned() else {
+                if jobs.over {
+                    return;
+                }
+                jobs = self.changed.wait(jobs).unwrap_or_else(|e| e.into_inner());
+                continue;
+            };
+            drop(jobs);
+            let done = self.carry_out(&job);
+            jobs = self.jobs();
+            // (meanwhile there can be another for the same file)
+            let at = jobs.all.iter().position(|j| j.number == job.number);
+            if done {
+                at.map(|at| jobs.all.remove(at));
+                jobs.all.iter_mut().for_each(|j| j.failed = false);
+            } else if let Some(at) = at {
+                (jobs.all[at].failed, jobs.all[at].tried) = (true, true);
+            }
+            LEFT.store(jobs.left(), SeqCst);
+            TRIED.fetch_add(1, SeqCst);
+            self.changed.notify_all();
+        }
+    }
+
+    fn carry_out(&self, job: &Job) -> bool {
+        let Some(data) = &job.data else {
+            let _ = fs::remove_file(&job.file);
+            return true;
+        };
+        if read_file(&job.file, MOST).is_ok_and(|old| old == **data) {
+            return true;
+        }
+        let folder = if job.tried { fs::create_dir_all(&self.folder) } else { Ok(()) };
+        let written = folder.and_then(|()| write_file(&job.file, data));
+        if job.file.starts_with(&self.folder) {
+            match &written {
+                Ok(()) if job.tried => log("a save that couldn't be written before is written"),
+                Err(error) if !job.tried => log(format!("error a save can't be written: {error}")),
+                _ => {}
+            }
+        }
+        written.is_ok()
+    }
+
+    /// Waits until each has been tried. Whether all saves are written
+    fn settled(&self) -> bool {
+        let jobs = self.changed.wait_while(self.jobs(), |jobs| jobs.left() > 0).unwrap_or_else(|e| e.into_inner());
+        !jobs.all.iter().any(|j| j.file.starts_with(&self.folder))
+    }
+}
+
 pub struct Saves {
     folder: PathBuf,
     _lock: File,
     /// The save that is coming in: its file, whole size, and what is here
     coming: Option<(PathBuf, usize, Vec<u8>)>,
-    /// Those that couldn't be written, to be tried again
-    unwritten: HashMap<PathBuf, Vec<u8>>,
+    writer: Arc<Writer>,
+    thread: Option<JoinHandle<()>>,
 }
 
 pub enum Opened {
@@ -98,12 +220,15 @@ impl Saves {
                     let _ = fs::remove_file(entry.path());
                 }
             }
-            Ok(Some(lock))
+            let writer = Arc::new(Writer { jobs: Mutex::default(), changed: Condvar::new(), folder: folder.clone() });
+            let work = writer.clone();
+            let thread = std::thread::Builder::new().name("saves".into()).spawn(move || work.work())?;
+            Ok(Some((lock, writer, thread)))
         };
         match open() {
             Err(error) => Opened::CantWrite(error),
             Ok(None) => Opened::InUse,
-            Ok(Some(lock)) => Opened::Saves(Saves { folder, _lock: lock, coming: None, unwritten: HashMap::new() }),
+            Ok(Some((lock, writer, thread))) => Opened::Saves(Saves { folder, _lock: lock, coming: None, writer, thread: Some(thread) }),
         }
     }
 
@@ -116,14 +241,21 @@ impl Saves {
         let Some(file) = file_name(name).map(|f| self.folder.join(f)) else {
             return log("warning a save without a usable name is left out");
         };
-        let waiting = self.unwritten.iter().filter(|(other, _)| **other != file);
-        let (mut together, mut files) = waiting.fold((0, 0), |(size, count), (_, data)| (size + data.len() as u64, count + 1));
+        // Those that wait to be written count as they will be, and not as they are
+        let jobs = self.writer.jobs();
+        let waiting = jobs.all.iter().filter(|j| j.file != file && j.file.starts_with(&self.folder)).filter_map(|j| j.data.as_ref());
+        let (mut together, mut files) = waiting.fold((0, 0), |(size, count), data| (size + data.len() as u64, count + 1));
+        let known: HashSet<&Path> = jobs.all.iter().map(|j| &*j.file).collect();
         for entry in fs::read_dir(&self.folder).into_iter().flatten().flatten() {
-            if entry.path() != file && !self.unwritten.contains_key(&entry.path()) {
+            let path = entry.path();
+            let draft = path.extension().is_some_and(|e| e == "new");
+            if path != file && !draft && !known.contains(&*path) {
                 files += 1;
                 together += entry.metadata().map_or(0, |m| m.len());
             }
         }
+        drop(known);
+        drop(jobs);
         if size as u64 > MOST || together + size as u64 > MOST_TOGETHER || files >= MOST_FILES {
             return log(format!("warning a save of {size} bytes is more than there is room for: this game has {files} with {together}"));
         }
@@ -143,50 +275,48 @@ impl Saves {
 
     fn finish(&mut self) {
         if let Some((file, _, data)) = self.coming.take_if(|(_, size, data)| data.len() == *size) {
-            if read_file(&file, MOST).is_ok_and(|old| old == data) {
-                self.unwritten.remove(&file);
-                return;
-            }
-            match write_file(&file, &data) {
-                Ok(()) => {
-                    self.unwritten.remove(&file);
-                    self.write_rest();
-                }
-                Err(error) => {
-                    log(format!("error a save can't be written: {error}"));
-                    self.unwritten.insert(file, data);
-                }
-            }
+            self.writer.add(file, Some(Arc::new(data)));
         }
     }
 
-    /// Tries those again that couldn't be written
-    fn write_rest(&mut self) {
-        self.unwritten.retain(|file, data| {
-            let written = fs::create_dir_all(&self.folder).and_then(|()| write_file(file, data));
-            if written.is_ok() {
-                log("a save that couldn't be written before is written");
-            }
-            written.is_err()
-        });
+    /// Writes a file of the program's own, of which nothing is said if it can't be
+    pub fn keep(&self, file: PathBuf, data: Vec<u8>) {
+        self.writer.add(file, Some(Arc::new(data)));
     }
 
-    /// At the end: whether all is written, for which it takes up to a second
+    /// At the end: whether all is written. What can't be is tried for up to a second
     pub fn close(&mut self) -> bool {
         for wait in [0, 100, 200, 300, 400] {
-            if self.unwritten.is_empty() {
-                break;
+            if self.writer.settled() {
+                return true;
             }
             std::thread::sleep(Duration::from_millis(wait));
-            self.write_rest();
+            self.writer.jobs().all.iter_mut().for_each(|j| j.failed = false);
+            self.writer.changed.notify_all();
         }
-        self.unwritten.is_empty()
+        self.writer.settled()
     }
 
     pub fn remove(&mut self, name: &str) {
         if let Some(file) = file_name(name).map(|f| self.folder.join(f)) {
-            self.unwritten.remove(&file);
-            let _ = fs::remove_file(file);
+            // (what isn't there would only make the list longer, which has an end also when the disk stands still)
+            let jobs = self.writer.jobs();
+            let known = jobs.all.iter().any(|j| j.file == file);
+            let room = jobs.all.len() < MOST_FILES * 2;
+            drop(jobs);
+            if known || room && file.exists() {
+                self.writer.add(file, None);
+            }
+        }
+    }
+}
+
+impl Drop for Saves {
+    fn drop(&mut self) {
+        self.writer.jobs().over = true;
+        self.writer.changed.notify_all();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
 }
@@ -238,9 +368,11 @@ mod tests {
 
         block("a.sol.new");
         save(&mut saves, "a", b"old");
+        assert!(!saves.writer.settled());
         save(&mut saves, "a", b"new");
         // another that is written doesn't make it forgotten
         save(&mut saves, "b", b"b");
+        assert!(!saves.writer.settled());
         assert_eq!((read("a.sol"), read("b.sol")), (None, Some(b"b".to_vec())));
         assert!(!saves.close());
         free("a.sol.new");
@@ -253,13 +385,42 @@ mod tests {
         }
         save(&mut saves, "c", b"c");
         save(&mut saves, "d", b"d");
+        assert!(!saves.writer.settled());
         saves.remove("d");
         for name in ["c.sol.new", "d.sol.new"] {
             free(name);
         }
         save(&mut saves, "b", b"b2");
+        assert!(saves.writer.settled());
         assert_eq!((read("c.sol"), read("d.sol")), (Some(b"c".to_vec()), None));
         assert!(saves.close());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_last_of_a_save_is_what_stays() {
+        let folder = folder("last");
+        let mut saves = opened(&folder);
+        for i in 0..200u32 {
+            save(&mut saves, "a", &i.to_le_bytes());
+            save(&mut saves, "b", &i.to_le_bytes());
+            if i % 7 == 0 {
+                saves.remove("b");
+            }
+        }
+        // more than there may be together isn't taken, whether or not the others are on the disk yet
+        for name in ["c", "d", "e", "f"] {
+            save(&mut saves, name, &vec![1; MOST as usize]);
+        }
+        saves.remove("b");
+        saves.remove("never");
+        // and all is there when it is over, also without a word
+        saves.keep(folder.join("own"), b"1".to_vec());
+        drop(saves);
+        let read = |name: &str| fs::read(folder.join(name)).ok();
+        assert_eq!(read("a.sol"), Some(199u32.to_le_bytes().to_vec()));
+        assert_eq!((read("b.sol"), read("never.sol"), read("own")), (None, None, Some(b"1".to_vec())));
+        assert_eq!(["c", "d", "e", "f"].map(|n| folder.join(format!("{n}.sol")).exists()), [true, true, true, false]);
         fs::remove_dir_all(&folder).unwrap();
     }
 

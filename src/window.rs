@@ -12,12 +12,12 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::*};
 use std::time::{Duration, Instant};
 
 use crate::child::{self, Child, Next, PLAYER};
-use crate::common::{self, Problem, data_folder, log, problem, write_file};
+use crate::common::{self, Problem, data_folder, log, problem};
 use crate::input::{Input, c, sdl_error, text};
 use crate::keys;
 use crate::overlay::{self, *};
 use crate::player::Start;
-use crate::saves::{Opened, Saves};
+use crate::saves::{self, Opened, Saves};
 use crate::script::Script;
 use crate::settings::{self, Press};
 use crate::wire::{Bell, Cursor, FromPlayer, Key, SOUND_RATE, Sound, ToPlayer, Trouble, plain, socket_pair};
@@ -92,6 +92,7 @@ fn signals() -> std::io::Result<()> {
         }
         wake();
         std::thread::sleep(Duration::from_millis(3500));
+        saves::wait_while_written();
         log("error the window doesn't answer, and is ended by force");
         let player = PLAYER.load(SeqCst);
         unsafe {
@@ -230,6 +231,8 @@ struct Window {
     shown: u64,
     memory_at: Instant,
     items: usize,
+    /// Chosen, and not yet kept for the next time
+    new_volume: Option<i32>,
 }
 
 fn pictures_size(area: Rect, size: (u32, u32)) -> Rect {
@@ -581,6 +584,7 @@ impl Window {
                     self.show_cursor();
                 }
                 MENU_CLOSED => {
+                    self.keep_volume();
                     self.input.take_up();
                     self.pointer_at = Instant::now();
                     self.show_cursor();
@@ -594,9 +598,7 @@ impl Window {
                 }
                 SET_VOLUME => {
                     self.set_volume(action.a);
-                    if settings::get("volume") == "last" {
-                        let _ = write_file(&data_folder().join("volume"), action.a.to_string().as_bytes());
-                    }
+                    self.new_volume = Some(action.a);
                 }
                 SCREENSHOT => {
                     let worked = self.screenshot();
@@ -609,6 +611,15 @@ impl Window {
                 overlay::QUIT => self.running = false,
                 _ => {}
             }
+        }
+    }
+
+    /// Once it is chosen, and not for each step on the way there
+    fn keep_volume(&mut self) {
+        if let Some(volume) = self.new_volume.take()
+            && settings::get("volume") == "last"
+        {
+            self.saves.keep(data_folder().join("volume"), volume.to_string().into_bytes());
         }
     }
 
@@ -953,6 +964,7 @@ impl Window {
                 SDL_DestroyWindow(self.window);
             }
         }
+        self.keep_volume();
         let status = self.child.finish(Duration::from_millis(500));
         let saved = self.saves.close();
         if !inside::GONE.load(SeqCst) {
@@ -1157,7 +1169,7 @@ pub fn play(launch: Launch) -> Result<(), Problem> {
             name, window, renderer, picture: null_mut(), picture_size: (0, 0), layers: [(null_mut(), 0); 3], layers_seen: vec![], pointer_picture, cursors, overlay, helper,
             child, saves, speaker, input, script, size, asked: (first.w as u32, first.h as u32), ready: None, running: true, outcome: Ok(()), paused: false,
             dirty: true, typed: BTreeSet::new(), padded: BTreeSet::new(), repeat: None, cursor: Cursor::Arrow, pointer: (0.5, 0.5), pointer_drawn: false,
-            pointer_at: now, pointer_hidden: false, pointer_left: true, clicked: None, last_turn: now, fps: (now, 0, 0), repeated: 0, shown: 0, memory_at: now, items: 0,
+            pointer_at: now, pointer_hidden: false, pointer_left: true, clicked: None, last_turn: now, fps: (now, 0, 0), repeated: 0, shown: 0, memory_at: now, items: 0, new_volume: None,
         };
         all.set_volume(volume);
         if let Some(speaker) = &all.speaker {
