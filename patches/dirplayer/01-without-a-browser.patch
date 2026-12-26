@@ -34,9 +34,11 @@ it uses of a page is stood in for (src/stand-ins/).
  binary-reader = "0.4.5"
  num = "0.4.1"
  num-derive = "0.4.0"
-@@ -53,13 +48,12 @@
+@@ -52,14 +47,14 @@
+ fxhash = "0.2.1"
  serde = { version = "1.0", features = ["derive"] }
  serde_json = "1.0"
++async-executor = "1.14"
  async-recursion = "1.1.1"
 -console_log = "1.0.0"
  log = "0.4.22"
@@ -50,7 +52,7 @@ it uses of a page is stood in for (src/stand-ins/).
  base64 = "0.22"
  toml = "0.8"
  dotenvy = "0.15"
-@@ -70,86 +64,13 @@
+@@ -70,86 +65,13 @@
  earcutr = "0.4"
  lasso = "0.7.3"
  
@@ -140,13 +142,16 @@ it uses of a page is stood in for (src/stand-ins/).
  version = "1.0.27"
 --- a/vm-rust/src/host.rs
 +++ b/vm-rust/src/host.rs
-@@ -0,0 +1,307 @@
+@@ -0,0 +1,335 @@
 +//! For a program that plays movies without a page around them. What a page's scripts do for the player in a browser is done
 +//! here: files, timers, the turns of its event loop, drawing, and what the movie asks of the window.
 +
 +use std::cell::{Cell, RefCell};
++use std::pin::Pin;
++use std::task::{Context, Waker};
 +use std::time::{Duration, Instant};
 +
++use async_executor::LocalExecutor;
 +use indexmap::IndexMap;
 +use url::Url;
 +use wasm_bindgen::JsCast;
@@ -173,6 +178,9 @@ it uses of a page is stood in for (src/stand-ins/).
 +    static QUIT: Cell<bool> = const { Cell::new(false) };
 +    static POINTER: RefCell<Option<(String, Pointer)>> = const { RefCell::new(None) };
 +    static DRAWN: Cell<Option<Instant>> = const { Cell::new(None) };
++    static TASKS: &'static LocalExecutor<'static> = Box::leak(Box::default());
++    /// What runs the tasks. It stays from turn to turn, so that it hears of one that can go on between them
++    static RUNNER: RefCell<Pin<Box<dyn Future<Output = ()>>>> = RefCell::new(Box::pin(TASKS.with(|tasks| tasks.run(std::future::pending()))));
 +}
 +
 +/// What a movie loads: the program decides what there is
@@ -214,14 +222,15 @@ it uses of a page is stood in for (src/stand-ins/).
 +}
 +
 +/// Begins one of the player's tasks. What runs them says nothing of a panic in one, and the movie would stand still for ever
-+pub(crate) fn spawn_local<T: 'static>(task: impl Future<Output = T> + 'static) -> async_std::task::JoinHandle<T> {
++pub(crate) fn spawn_local<T: 'static>(task: impl Future<Output = T> + 'static) {
 +    let mut task = Box::pin(task);
-+    async_std::task::spawn_local(std::future::poll_fn(move |context| {
++    let task = std::future::poll_fn(move |context| {
 +        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.as_mut().poll(context))).unwrap_or_else(|panic| {
 +            FAILED.set(true);
 +            std::panic::resume_unwind(panic)
 +        })
-+    }))
++    });
++    TASKS.with(|tasks| tasks.spawn(task).detach());
 +}
 +
 +/// The player has made a mistake, and can't go on
@@ -239,15 +248,16 @@ it uses of a page is stood in for (src/stand-ins/).
 +    (width.clamp(1, 4096), height.clamp(1, 4096))
 +}
 +
-+/// Lets the movie go on for this long
-+pub fn turn(time: Duration) {
++/// Lets the movie do what it can do now. `waker` is told when there is more, also after this, and from any thread
++pub fn turn(waker: &Waker) {
 +    let now = testing_shared::now_ms();
 +    let due: Vec<String> = reserve_player_mut(|player| {
 +        let playing = player.is_playing;
 +        let timeouts = player.timeout_manager.timeouts.values_mut();
 +        let due = timeouts.filter(|t| playing && t.is_scheduled && t.next_fire_ms <= now);
 +        due.map(|t| {
-+            t.next_fire_ms = now + t.period as f64;
++            // (as often as a browser would at most)
++            t.next_fire_ms = now + t.period.max(4) as f64;
 +            t.name.clone()
 +        })
 +        .collect()
@@ -256,7 +266,34 @@ it uses of a page is stood in for (src/stand-ins/).
 +        player_dispatch(PlayerVMCommand::TimeoutTriggered(name));
 +    }
 +    web_sys::ended();
-+    async_std::task::block_on(async_std::task::sleep(time));
++    let _ = RUNNER.with_borrow_mut(|runner| runner.as_mut().poll(&mut Context::from_waker(waker)));
++}
++
++/// How long there is nothing to do, unless a turn's waker is told: until the stage is drawn, or a timer of the movie's is due
++pub fn rest() -> Duration {
++    let now = testing_shared::now_ms();
++    let timer = reserve_player_ref(|player| {
++        let timers = player.timeout_manager.timeouts.values().filter(|t| player.is_playing && t.is_scheduled);
++        timers.map(|t| Duration::from_secs_f64(((t.next_fire_ms - now) / 1000.0).clamp(0.0, 60.0))).min()
++    });
++    [timer, until_drawn()].into_iter().flatten().min().unwrap_or(Duration::from_secs(60))
++}
++
++/// How long until it is time to draw the stage. None: not before something changes
++fn until_drawn() -> Option<Duration> {
++    if !matches!(movie(), Some(Ok(()))) {
++        return None;
++    }
++    reserve_player_ref(|player| {
++        if !(player.is_playing || player.stage_dirty) {
++            return None;
++        }
++        let every = Duration::from_secs(1) / player.current_frame_tempo.clamp(24, 120);
++        let due = DRAWN.get().map_or(Duration::ZERO, |at| every.saturating_sub(at.elapsed()));
++        // Between something pressed and the frame after it the stage isn't drawn, as in a browser
++        let held = player.draw_hold_since_ms.filter(|_| player.is_playing).map_or(0, |since| 250 - (chrono::Utc::now().timestamp_millis() - since));
++        Some(due.max(Duration::from_millis(held.clamp(0, 250) as u64)))
++    })
 +}
 +
 +/// A text field of the movie's has the keyboard
@@ -284,14 +321,7 @@ it uses of a page is stood in for (src/stand-ins/).
 +/// Draws the stage, if it is time to or `all` is true
 +pub fn draw(all: bool) -> Option<Frame> {
 +    let size = stage();
-+    let (due, held) = reserve_player_ref(|player| {
-+        let every = Duration::from_secs(1) / player.current_frame_tempo.clamp(24, 120);
-+        let due = (player.is_playing || player.stage_dirty) && DRAWN.get().is_none_or(|at| at.elapsed() >= every);
-+        // Between something pressed and the frame after it the stage isn't drawn, as in a browser
-+        let held = player.draw_hold_since_ms.is_some_and(|since| player.is_playing && chrono::Utc::now().timestamp_millis() - since < 250);
-+        (due, held)
-+    });
-+    if !(all || due && !held) || !matches!(movie(), Some(Ok(()))) {
++    if !matches!(movie(), Some(Ok(()))) || !all && until_drawn() != Some(Duration::ZERO) {
 +        return None;
 +    }
 +    DRAWN.set(Some(Instant::now()));
@@ -468,7 +498,7 @@ it uses of a page is stood in for (src/stand-ins/).
  #[wasm_bindgen(getter_with_clone)]
  pub struct OnMovieLoadedCallbackData {
      pub version: u16,
-@@ -2098,8 +2091,12 @@
+@@ -2092,8 +2085,12 @@
      pub fn dispatch_clear_timeout(_: &str) {}
      #[allow(dead_code)]
      pub fn dispatch_clear_timeouts() {}
@@ -538,7 +568,7 @@ it uses of a page is stood in for (src/stand-ins/).
              Some(BuiltInSymbol::DontPassEvent) => Self::dont_pass_event(args),
 --- a/vm-rust/src/player/keyboard_events.rs
 +++ b/vm-rust/src/player/keyboard_events.rs
-@@ -43,7 +43,7 @@
+@@ -44,7 +44,7 @@
  }
  
  /// Whether the focused sprite's member is an editable Field or Text.
@@ -562,7 +592,7 @@ it uses of a page is stood in for (src/stand-ins/).
  };
  use cast_manager::CastPreloadReason;
  use cast_member::CastMemberType;
-@@ -4481,7 +4481,7 @@
+@@ -4495,7 +4495,7 @@
  {
      // `use ... as raw` (no trailing `(`) so the bulk `crate::player::spawn_player_local(`
      // → `spawn_player_local(` rewrite doesn't turn this into infinite recursion.
@@ -571,7 +601,7 @@ it uses of a page is stood in for (src/stand-ins/).
      let id = unsafe { ACTIVE_PLAYER_ID };
      raw(WithActivePlayer { id, inner: fut });
  }
-@@ -7318,7 +7318,7 @@
+@@ -7333,7 +7333,7 @@
  // }
  
  pub fn init_player() {

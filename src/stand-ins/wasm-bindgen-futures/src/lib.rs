@@ -26,7 +26,3 @@ impl Future for JsFuture {
         }
     }
 }
-
-pub fn spawn_local(future: impl Future<Output = ()> + 'static) {
-    async_std::task::spawn_local(future);
-}

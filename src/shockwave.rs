@@ -3,19 +3,22 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering::Release};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering::{Release, SeqCst}};
+use std::task::Waker;
+use std::time::{Duration, Instant};
 
 use vm_rust::host::{self, Pointer};
 
 use crate::fonts::Fonts;
 use crate::keys::SHIFT;
 use crate::place::{Place, short};
-use crate::player::{Game, Setting, send_save, sound_thread, tell};
+use crate::player::{Game, Setting, Wake, send_save, sound_thread, tell, wait};
 use crate::wire::{Cursor, FromPlayer, Key, MOST_HEIGHT, MOST_WIDTH, Shared, ToPlayer};
 
 /// How the virtual machine names what a game keeps
 const KEPT: &str = "dirplayer_pref_";
+/// How long after a key its letter may come
+const LETTER: Duration = Duration::from_millis(4);
 
 pub struct Shockwave {
     size: (u32, u32),
@@ -28,10 +31,25 @@ pub struct Shockwave {
     pointer_is: Pointer,
     cursor: Cursor,
     typing: bool,
-    /// A key that is down whose letter hasn't come yet
-    waiting: Option<Key>,
+    /// A key that is down whose letter hasn't come yet, and since when
+    waiting: Option<(Key, Instant)>,
     /// What each key that is down typed
     down: HashMap<u16, String>,
+    wake: Arc<Wake>,
+    waker: Waker,
+}
+
+/// Lets the movie do all it can do now, but not without end: there are events too
+fn go_on(wake: &Wake, waker: &Waker) {
+    const MOST: Duration = Duration::from_millis(3);
+    let began = Instant::now();
+    loop {
+        wake.rung.store(false, SeqCst);
+        host::turn(waker);
+        if !wake.rung.load(SeqCst) || began.elapsed() > MOST {
+            return;
+        }
+    }
 }
 
 impl Shockwave {
@@ -48,6 +66,9 @@ impl Shockwave {
         }
         *web_sys::kept().items.borrow_mut() =
             setting.saves.iter().map(|(name, data)| (format!("{KEPT}{name}"), String::from_utf8_lossy(data).into_owned())).collect();
+        let wake = Arc::new(Wake::new().map_err(|e| e.to_string())?);
+        let waker = Waker::from(wake.clone());
+        web_sys::set_waker(waker.clone());
         let playing = Arc::new(AtomicBool::new(true));
         let mixer = web_sys::mixer();
         sound_thread(setting.sound, playing.clone(), move |buffer| mixer.lock().unwrap_or_else(|e| e.into_inner()).mix(buffer));
@@ -69,8 +90,11 @@ impl Shockwave {
             };
             host::start(&address, &base, parameters, Box::new(files), Box::new(read));
             while host::movie().is_none() {
-                host::turn(Duration::from_millis(2));
+                go_on(&wake, &waker);
                 assert!(!host::has_failed(), "the movie can't be read");
+                if host::movie().is_none() {
+                    wait(None, Some(&wake), Duration::from_millis(100));
+                }
             }
         };
         // Its reader gives up on a damaged file with a panic, in many places
@@ -89,6 +113,8 @@ impl Shockwave {
             typing: false,
             waiting: None,
             down: HashMap::new(),
+            wake,
+            waker,
         })
     }
 
@@ -100,7 +126,7 @@ impl Shockwave {
 
     /// A page tells of a key and of what it types at once, and a window one after the other
     fn press(&mut self, letter: Option<char>) {
-        let Some(key) = self.waiting.take() else { return };
+        let Some((key, _)) = self.waiting.take() else { return };
         let (code, name) = describe(&key, letter);
         self.down.insert(key.place, name.clone());
         vm_rust::key_down(name, code);
@@ -118,7 +144,7 @@ impl Game for Shockwave {
         }
         match *event {
             ToPlayer::Size(width, height) => self.shown = (width.max(1), height.max(1)),
-            ToPlayer::Key(key) if key.down => self.waiting = Some(key),
+            ToPlayer::Key(key) if key.down => self.waiting = Some((key, Instant::now())),
             ToPlayer::Key(key) => {
                 let (code, name) = describe(&key, None);
                 vm_rust::key_up(self.down.remove(&key.place).unwrap_or(name), code);
@@ -155,9 +181,11 @@ impl Game for Shockwave {
     }
 
     fn tick(&mut self, _: Duration) {
-        self.press(None);
-        // Its own clock is the computer's, and it waits for that by itself
-        host::turn(Duration::from_millis(3));
+        if self.waiting.is_some_and(|(_, since)| since.elapsed() >= LETTER) {
+            self.press(None);
+        }
+        // Its own clock is the computer's
+        go_on(&self.wake, &self.waker);
         assert!(!host::has_failed(), "the player of Shockwave movies can't go on");
         let typing = host::typing();
         if typing != self.typing {
@@ -166,8 +194,13 @@ impl Game for Shockwave {
         }
     }
 
-    fn rest(&self) -> Duration {
-        Duration::from_millis(1)
+    fn rest(&self, _: Duration) -> Duration {
+        let letter = self.waiting.map_or(Duration::MAX, |(_, since)| LETTER.saturating_sub(since.elapsed()));
+        host::rest().min(letter)
+    }
+
+    fn wake(&self) -> Option<&Wake> {
+        Some(&self.wake)
     }
 
     fn draw(&mut self, all: bool) -> bool {

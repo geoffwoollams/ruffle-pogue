@@ -281,15 +281,22 @@ sys.exit(not (int(rate) >= 3 and 1 <= int(before) and int(after) - int(before) <
 P
     done
 }
+# starts one that goes on beside the test, whose script it reads, and waits until it is there: sets pid and child
+begin() { # NAME PATH SOUND-DRIVER
+    mkdir -p "$work/$1"; cat > "$work/$1/script"
+    env SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER="$3" HOME="$work/$1" RUFFLE_POGUE_DATA="$work/$1/data" RUFFLE_POGUE_SCRIPT="$work/$1/script" \
+        "$program" launch "$2" --windowed > /dev/null 2>&1 &
+    pid=$!
+    for ((i = 0; i < 300 * slower; i++)); do grep -qs "^ready" "$work/$1/data/log.txt" && break; sleep 0.1; done
+    child=$(cat /proc/$pid/task/$pid/children); child=${child%% *}
+}
 rests() {
     # while the menu holds the game nothing asks again and again whether there is something to do; and after it the sound goes on
-    mkdir -p "$work/paused"
-    printf '60 menu\n90 report\n120 report\n%s press b 2\n' $((60 * (3 * slower + 6))) > "$work/paused/script"
-    env SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy HOME="$work/paused" RUFFLE_POGUE_DATA="$work/paused/data" RUFFLE_POGUE_SCRIPT="$work/paused/script" \
-        "$program" launch "$game" --windowed > /dev/null 2>&1 &
-    local pid=$! child before after start
-    for ((i = 0; i < 300 * slower; i++)); do grep -qs "^ready" "$work/paused/data/log.txt" && break; sleep 0.1; done
-    child=$(cat /proc/$pid/task/$pid/children); child=${child%% *}
+    local pid child before after start
+    begin paused "$game" dummy <<< "60 menu
+90 report
+120 report
+$((60 * (3 * slower + 6))) press b 2"
     for ((i = 0; i < 100 * slower; i++)); do grep -q "report:.*, paused" "$work/paused/data/log.txt" && break; sleep 0.1; done
     sleep 1
     before="$(slept "$child" sound) $(slept $pid signals)"; sleep 2; after="$(slept "$child" sound) $(slept $pid signals)"
@@ -299,6 +306,18 @@ rests() {
     start=$SECONDS; kill -TERM $pid; wait $pid
     [ $? = 0 ] && [ $((SECONDS - start)) -lt $((3 * slower)) ] && ok || bad "paused: told to end"
     DATA=$work/paused/data logged paused "told to end"; DATA=$work/paused/data unlogged paused "by force"
+}
+calm() {
+    # a Shockwave game waits for its time, and doesn't look for it again and again
+    local pid child before after busy
+    begin calm "$movies/game.dcr" dummy < /dev/null; sleep 2
+    wakes() { echo $(($(awk '/^voluntary/ { print $2 }' "/proc/$child/status") + $(slept "$child" async-io))); }
+    # (its first thread's, in hundredths of a second)
+    worked() { awk '{ print $14 + $15 }' "/proc/$child/task/$child/stat"; }
+    before=$(wakes) busy=$(worked); sleep 3; after=$(wakes) busy=$(($(worked) - busy))
+    [ $busy -lt 200 ] && ok || bad "calm: works $busy hundredths of a second in 3 s"
+    [ $((after - before)) -gt 30 ] && [ $((after - before)) -lt 1500 ] && ok || bad "calm: wakes $((after - before)) times in 3 s"
+    kill -TERM $pid; wait $pid; [ $? = 0 ] && ok || bad "calm: told to end"
 }
 shockwave() {
     info game.dcr 'd[0]["kind"], d[0]["width"], d[0]["height"], d[0]["version"], d[0]["projector"], d[0]["id"][:4]' "('shockwave', 320, 240, 8, False, 'DCR-')"
@@ -371,7 +390,7 @@ within() {
     for ((i = 0; i < ${wrong:-1}; i++)); do echo bad >> "$count"; done
 }
 part 1 looks; part 2 plays; part 3 sizes; part 4 harms; part 5 fills; part 6 floods; part 7 wrongs; part 8 escapes; part 9 shockwave
-part 0 within; part 10 late; part 11 stills; part 12 rests
+part 0 within; part 10 late; part 11 stills; part 12 rests; part 13 calm
 wait
 count=$work/all.count
 for log in "$work"/{?,1?}.log; do

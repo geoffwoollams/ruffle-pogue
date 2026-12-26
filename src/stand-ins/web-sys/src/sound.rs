@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
+use std::task::Waker;
 use wasm_bindgen::{Absent, JsValue, class};
 
 class!(AudioNode: EventTarget, "EventTarget", "Object");
@@ -51,6 +52,8 @@ struct Voice {
 pub struct Mixer {
     voices: HashMap<u64, Voice>,
     over: Vec<u64>,
+    /// Told when there is one more of those
+    waker: Option<Waker>,
     next: u64,
     frames: u64,
     suspended: bool,
@@ -75,6 +78,13 @@ impl Mixer {
             }
             going
         });
+        self.tell();
+    }
+
+    fn tell(&self) {
+        if let Some(waker) = self.waker.as_ref().filter(|_| !self.over.is_empty()) {
+            waker.wake_by_ref();
+        }
     }
 }
 
@@ -133,6 +143,11 @@ pub fn mixer() -> Arc<Mutex<Mixer>> {
 
 fn with_mixer<T>(work: impl FnOnce(&mut Mixer) -> T) -> T {
     MIXER.with(|mixer| work(&mut mixer.lock().unwrap_or_else(|e| e.into_inner())))
+}
+
+/// For the program: who is told that something is over, and that it is time for `ended`
+pub fn set_waker(waker: Waker) {
+    with_mixer(|mixer| mixer.waker = Some(waker));
 }
 
 /// For the program, in every turn: tells the page what is over
@@ -321,6 +336,7 @@ impl AudioBufferSourceNode {
             with_mixer(|mixer| {
                 if mixer.voices.remove(&id).is_some() {
                     mixer.over.push(id);
+                    mixer.tell();
                 }
             });
         }

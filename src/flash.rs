@@ -91,7 +91,7 @@ impl Flash {
             typing: Cell::new(None),
             quit: Cell::new(false),
             clipboard: RefCell::default(),
-            fonts: Fonts::default(),
+            fonts: Fonts::ahead(),
             language: start.language.parse().unwrap_or(ruffle_core::backend::ui::US_ENGLISH.clone()),
         });
         let executor = NullExecutor::new();
@@ -234,8 +234,8 @@ impl Game for Flash {
         }
     }
 
-    fn rest(&self) -> Duration {
-        self.player.lock().unwrap().time_til_next_frame()
+    fn rest(&self, since: Duration) -> Duration {
+        self.player.lock().unwrap().time_til_next_frame().saturating_sub(since)
     }
 
     fn draw(&mut self, all: bool) -> bool {

@@ -2,7 +2,7 @@
 //! shows. Started by this same program (window.rs), with what it needs already open and nothing else.
 
 use serde_json::{Value, json};
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::*};
 use std::sync::{Arc, Mutex};
@@ -91,14 +91,69 @@ pub trait Game {
     fn event(&mut self, event: &ToPlayer);
     /// Goes on by this much time
     fn tick(&mut self, time: Duration);
-    /// How long nothing will happen by itself
-    fn rest(&self) -> Duration;
+    /// How long nothing will happen by itself, this long after its last tick
+    fn rest(&self, since: Duration) -> Duration;
+    /// What ends that rest early
+    fn wake(&self) -> Option<&Wake> {
+        None
+    }
     /// Draws, if anything may have changed since the last time or `all` is true. Says whether it did
     fn draw(&mut self, all: bool) -> bool;
     /// Sends what it has to save
     fn save(&mut self);
     /// It has ended itself
     fn over(&self) -> bool;
+}
+
+/// Wakes a game's own thread out of its rest from any other, or tells it not to begin one
+pub struct Wake {
+    bell: OwnedFd,
+    pub rung: AtomicBool,
+    asleep: AtomicBool,
+}
+
+impl Wake {
+    pub fn new() -> std::io::Result<Self> {
+        let bell = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        if bell < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self { bell: unsafe { OwnedFd::from_raw_fd(bell) }, rung: AtomicBool::new(false), asleep: AtomicBool::new(false) })
+    }
+}
+
+impl std::task::Wake for Wake {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        // (each side first says what it does and then looks at the other: one of them always sees it)
+        if !self.rung.swap(true, SeqCst) && self.asleep.load(SeqCst) {
+            let one = 1u64;
+            unsafe { libc::write(self.bell.as_raw_fd(), (&raw const one).cast(), 8) };
+        }
+    }
+}
+
+/// Waits until there is something at the socket, `wake` is rung, or the time is over
+pub fn wait(socket: Option<RawFd>, wake: Option<&Wake>, mut time: Duration) {
+    if let Some(wake) = wake {
+        wake.asleep.store(true, SeqCst);
+        if wake.rung.load(SeqCst) {
+            time = Duration::ZERO;
+        }
+    }
+    // (one below 0 is passed over)
+    let mut polls = [socket.unwrap_or(-1), wake.map_or(-1, |w| w.bell.as_raw_fd())].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+    let time = libc::timespec { tv_sec: time.as_secs() as i64, tv_nsec: time.subsec_nanos() as i64 };
+    unsafe { libc::ppoll(polls.as_mut_ptr(), 2, &time, std::ptr::null()) };
+    if let Some(wake) = wake {
+        wake.asleep.store(false, SeqCst);
+        if polls[1].revents != 0 {
+            let mut count = 0u64;
+            unsafe { libc::read(polls[1].fd, (&raw mut count).cast(), 8) };
+        }
+    }
 }
 
 /// Writes what the log's lines are: at most so much a second, as a game can trace as fast as it likes
@@ -297,10 +352,11 @@ fn turns(game: &mut dyn Game, pictures: &Mutex<Shared>) {
             game.save();
             saved = Instant::now();
         }
-        let rest = if paused { Duration::from_secs(1) } else { game.rest().saturating_sub(last.elapsed()).min(Duration::from_millis(250)) };
-        let mut poll = libc::pollfd { fd: SOCKET, events: libc::POLLIN, revents: 0 };
-        let time = libc::timespec { tv_sec: rest.as_secs() as i64, tv_nsec: rest.subsec_nanos() as i64 };
-        unsafe { libc::ppoll(&mut poll, 1, &time, std::ptr::null()) };
+        if paused {
+            wait(Some(SOCKET), None, Duration::from_secs(1));
+        } else {
+            wait(Some(SOCKET), game.wake(), game.rest(last.elapsed()).min(Duration::from_millis(250)));
+        }
     }
 }
 
@@ -357,4 +413,47 @@ pub fn look(path: &Path, skip: usize) -> ! {
         line(found.unwrap_or_else(|_| json!({"wrong": "damaged"})));
     }
     std::process::exit(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rest_ends_when_it_is_told_to() {
+        let wake = Arc::new(Wake::new().unwrap());
+        let waker = std::task::Waker::from(wake.clone());
+        let rest = |time| {
+            let began = Instant::now();
+            wait(None, Some(&wake), Duration::from_millis(time));
+            began.elapsed().as_millis() as u64
+        };
+        // told before it, during it, and not at all
+        waker.wake_by_ref();
+        assert!(rest(20_000) < 10_000);
+        wake.rung.store(false, SeqCst);
+        let other = waker.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            other.wake();
+        });
+        assert!(rest(20_000) < 10_000);
+        thread.join().unwrap();
+        wake.rung.store(false, SeqCst);
+        assert!(rest(30) >= 30);
+        // from another thread again and again, none is missed
+        let (tell, told) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || (0..5000).for_each(|_| {
+            tell.send(()).unwrap();
+            waker.wake_by_ref();
+        }));
+        let (mut got, began) = (0, Instant::now());
+        while got < 5000 {
+            wait(None, Some(&wake), Duration::from_secs(20));
+            wake.rung.store(false, SeqCst);
+            got += told.try_iter().count();
+        }
+        assert!(began.elapsed() < Duration::from_secs(15));
+        thread.join().unwrap();
+    }
 }

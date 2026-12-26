@@ -8,4 +8,3 @@ publish = false
 [dependencies]
 wasm-bindgen = { path = "../wasm-bindgen" }
 js-sys = { path = "../js-sys" }
-async-std = { version = "1.12.0", features = ["unstable"] }
