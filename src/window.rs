@@ -92,14 +92,14 @@ fn signals() -> std::io::Result<()> {
         }
         wake();
         std::thread::sleep(Duration::from_millis(3500));
-        saves::wait_while_written();
-        log("error the window doesn't answer, and is ended by force");
+        let saved = saves::wait_while_written();
+        log("error the program doesn't end by itself, and is ended by force");
         let player = PLAYER.load(SeqCst);
         unsafe {
             if player > 0 {
                 libc::kill(player, libc::SIGKILL);
             }
-            libc::_exit(0)
+            libc::_exit(if saved { 0 } else { common::fail(&problem("save-failed", "a save can't be written in time")) })
         }
     })?;
     Ok(())

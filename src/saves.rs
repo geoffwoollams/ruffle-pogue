@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -93,22 +93,27 @@ impl Jobs {
     }
 }
 
-/// How many are still to be tried, and how many have been
+/// How many are still to be tried, and how many have been; and whether a save went wrong
 static LEFT: AtomicUsize = AtomicUsize::new(0);
 static TRIED: AtomicUsize = AtomicUsize::new(0);
+static WRONG: AtomicBool = AtomicBool::new(false);
 
-/// For who ends the program by force: a slow disk gets the time it needs, as long as it goes on, but no more than half a minute
-pub fn wait_while_written() {
-    for _ in 0..15 {
-        let before = TRIED.load(SeqCst);
+/// For who ends the program by force: whether all saves are written. A slow disk gets ten seconds for each, and half a minute in all
+pub fn wait_while_written() -> bool {
+    let (mut before, mut since) = (TRIED.load(SeqCst), 0);
+    for _ in 0..300 {
         if LEFT.load(SeqCst) == 0 {
-            return;
+            break;
         }
-        std::thread::sleep(Duration::from_secs(2));
-        if TRIED.load(SeqCst) == before {
-            return;
+        std::thread::sleep(Duration::from_millis(100));
+        let tried = TRIED.load(SeqCst);
+        since = if tried == before { since + 1 } else { 0 };
+        before = tried;
+        if since == 100 {
+            break;
         }
     }
+    LEFT.load(SeqCst) == 0 && !WRONG.load(SeqCst)
 }
 
 /// What a thread of its own does, as a disk can take long
@@ -123,14 +128,19 @@ impl Writer {
         self.jobs.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn tell(&self, jobs: &Jobs) {
+        LEFT.store(jobs.left(), SeqCst);
+        WRONG.store(jobs.all.iter().any(|j| j.failed && j.file.starts_with(&self.folder)), SeqCst);
+        self.changed.notify_all();
+    }
+
     fn add(&self, file: PathBuf, data: Option<Arc<Vec<u8>>>) {
         let mut jobs = self.jobs();
         jobs.last += 1;
         let number = jobs.last;
         jobs.all.retain(|j| j.file != file);
         jobs.all.push(Job { file, data, number, failed: false, tried: false });
-        LEFT.store(jobs.left(), SeqCst);
-        self.changed.notify_all();
+        self.tell(&jobs);
     }
 
     fn work(&self) {
@@ -154,9 +164,8 @@ impl Writer {
             } else if let Some(at) = at {
                 (jobs.all[at].failed, jobs.all[at].tried) = (true, true);
             }
-            LEFT.store(jobs.left(), SeqCst);
             TRIED.fetch_add(1, SeqCst);
-            self.changed.notify_all();
+            self.tell(&jobs);
         }
     }
 
@@ -291,8 +300,9 @@ impl Saves {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(wait));
-            self.writer.jobs().all.iter_mut().for_each(|j| j.failed = false);
-            self.writer.changed.notify_all();
+            let mut jobs = self.writer.jobs();
+            jobs.all.iter_mut().for_each(|j| j.failed = false);
+            self.writer.tell(&jobs);
         }
         self.writer.settled()
     }

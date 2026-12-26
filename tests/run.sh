@@ -315,7 +315,7 @@ calm() {
     # (its first thread's, in hundredths of a second)
     worked() { awk '{ print $14 + $15 }' "/proc/$child/task/$child/stat"; }
     before=$(wakes) busy=$(worked); sleep 3; after=$(wakes) busy=$(($(worked) - busy))
-    [ $busy -lt 200 ] && ok || bad "calm: works $busy hundredths of a second in 3 s"
+    [ $busy -lt 60 ] && ok || bad "calm: works $busy hundredths of a second in 3 s"
     [ $((after - before)) -gt 30 ] && [ $((after - before)) -lt 1500 ] && ok || bad "calm: wakes $((after - before)) times in 3 s"
     kill -TERM $pid; wait $pid; [ $? = 0 ] && ok || bad "calm: told to end"
 }
@@ -389,6 +389,12 @@ late() { # the window's first event is read by another thread before libdecor, w
 61 quit"; shows late 1 400000
     [ -s "$work/late/late" ] && ok || bad "nothing was late"
 }
+slow() { # told to end while a slow disk still has a save to write
+    cc -shared -fPIC tests/slow.c -o "$work/slow.so" || { bad "tests/slow.c doesn't compile"; return; }
+    PRELOAD=$work/slow.so play slow "$movies/game.dcr" 0 <<< "70 key a 10
+120 term"
+    [ "$(cat "$work"/slow/data/saves/DCR-*/key.sol)" = a ] && ok || bad "a save is lost on a slow disk"
+}
 on_x11() { # TEST FOLDER: one in Python, on a hidden display, whose last line is how many were right and how many wrong
     command -v xvfb-run > /dev/null || { echo "(no xvfb-run for a window on X11)"; return; }
     mkdir -m 700 "$work/$2"
@@ -402,7 +408,7 @@ on_x11() { # TEST FOLDER: one in Python, on a hidden display, whose last line is
 within() { on_x11 part.py part; }
 unseen() { on_x11 unseen.py unseen; }
 part 1 looks; part 2 plays; part 3 sizes; part 4 harms; part 5 fills; part 6 floods; part 7 wrongs; part 8 escapes; part 9 shockwave
-part 0 within; part 10 late; part 11 stills; part 12 rests; part 13 calm; part 14 silent; part 15 unseen
+part 0 within; part 10 late; part 11 stills; part 12 rests; part 13 calm; part 14 silent; part 15 unseen; part 16 slow
 wait
 count=$work/all.count
 for log in "$work"/{?,1?}.log; do

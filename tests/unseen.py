@@ -13,7 +13,7 @@ passed = failed = 0
 X = c.CDLL("libX11.so.6")
 W, P, I, U = c.c_ulong, c.c_void_p, c.c_int, c.c_uint
 for name, result, *takes in (
-        ("XOpenDisplay", P, c.c_char_p), ("XDefaultRootWindow", W, P), ("XMapWindow", I, P, W), ("XUnmapWindow", I, P, W), ("XSync", I, P, I),
+        ("XOpenDisplay", P, c.c_char_p), ("XDefaultRootWindow", W, P), ("XMapWindow", I, P, W), ("XResizeWindow", I, P, W, U, U), ("XUnmapWindow", I, P, W), ("XSync", I, P, I),
         ("XFree", I, P), ("XQueryTree", I, P, W, P, P, P, P), ("XGetGeometry", I, P, W, P, P, P, P, P, P, P),
         ("XGetImage", P, P, W, I, I, U, U, W, I), ("XGetPixel", W, P, I, I), ("XDestroyImage", I, P)):
     getattr(X, name).restype, getattr(X, name).argtypes = result, takes
@@ -81,7 +81,10 @@ until(lambda: len(shown()) == 1)
 window = (windows() or [root])[0]
 check(window != root and until(lambda: middle() == 0x400000, 5), f"the game is seen at first: {middle():06x}")
 X.XUnmapWindow(display, window)
+# there is something to draw, which has to wait
+X.XResizeWindow(display, window, 900, 710)
 X.XSync(display, 0)
+time.sleep(0.5)
 before = worked()
 time.sleep(2)
 check(worked() - before < 1, f"it rests meanwhile: {worked() - before:.2f} s of work in 2 s")
