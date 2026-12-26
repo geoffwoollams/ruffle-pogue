@@ -212,12 +212,19 @@ fn keep_log(pipe: impl Read) {
     }
 }
 
-/// `info`, looked at by a process that is shut in: what it says of each file. One that ends it is damaged, and it goes on
-/// with the next
-pub fn look(path: &Path) -> std::io::Result<Vec<serde_json::Value>> {
-    let mut all = Vec::new();
+/// Begins `info`, looked at by a process that is shut in, from the file with this number on
+pub fn look(path: &Path, skip: usize) -> std::io::Result<std::process::Child> {
+    command("look").arg(path).arg(skip.to_string()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+}
+
+/// What it says of each file. One that ends it is damaged, and it goes on with the next
+pub fn looked(path: &Path, first: std::process::Child) -> std::io::Result<Vec<serde_json::Value>> {
+    let (mut all, mut first) = (Vec::new(), Some(first));
     for _ in 0..100 {
-        let mut process = command("look").arg(path).arg(all.len().to_string()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        let mut process = match first.take() {
+            Some(first) => first,
+            None => look(path, all.len())?,
+        };
         let pipe = process.stdout.take().ok_or_else(|| std::io::Error::other("no pipe"))?;
         let mut within = false;
         for line in BufReader::new(pipe.take(64 << 20)).split(b'\n') {

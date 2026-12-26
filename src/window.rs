@@ -996,13 +996,32 @@ extern "C" fn overlay_log(_: *mut c_void, line: *const c_char) {
     log(format!("menu: {}", text(line)));
 }
 
-/// The game at a path: what `info` says of it, or why there is none
-pub fn find(path: &Path) -> Result<Vec<serde_json::Value>, Problem> {
-    let full = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
-    if !full.exists() {
-        return Err(problem("missing", format!("there is nothing at {}", full.display())));
+/// A look at the games at a path, by another process, so that there is time for something else meanwhile
+pub struct Look(PathBuf, std::process::Child);
+
+impl Look {
+    pub fn begin(path: &Path) -> Result<Self, Problem> {
+        let full = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        if !full.exists() {
+            return Err(problem("missing", format!("there is nothing at {}", full.display())));
+        }
+        let process = child::look(&full, 0).map_err(cant_look)?;
+        Ok(Self(full, process))
     }
-    let all = child::look(&full).map_err(|e| problem("damaged", format!("the file can't be looked at: {e}")))?;
+
+    /// What `info` says of them, or why there is none
+    pub fn games(self) -> Result<Vec<serde_json::Value>, Problem> {
+        let Self(full, process) = self;
+        let all = child::looked(&full, process).map_err(cant_look)?;
+        games(&full, all)
+    }
+}
+
+fn cant_look(error: std::io::Error) -> Problem {
+    problem("damaged", format!("the file can't be looked at: {error}"))
+}
+
+fn games(full: &Path, all: Vec<serde_json::Value>) -> Result<Vec<serde_json::Value>, Problem> {
     if let Some(why) = all.first().and_then(|a| a["confine"].as_str()) {
         return Err(problem("not-confined", format!("this kernel can't confine games (Landlock and seccomp are needed): {why}")));
     }
@@ -1030,7 +1049,17 @@ pub fn checked_id(game: &serde_json::Value) -> Option<String> {
 
 pub fn play(launch: Launch) -> Result<(), Problem> {
     let started = Instant::now();
-    let games = find(&launch.path)?;
+    let look = Look::begin(&launch.path)?;
+    // SDL begins while that goes on. What is wrong with the game is told before what is wrong with the desktop
+    let no_window = |what: &str| problem("no-window", format!("no window can be shown: {what}"));
+    let began = unsafe {
+        SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, c"1".as_ptr());
+        SDL_SetHint(SDL_HINT_RENDER_DRIVER, c"opengl,vulkan,opengles2,software".as_ptr());
+        SDL_SetAppMetadata(c(&launch.title).as_ptr(), null(), c"pogue".as_ptr());
+        launch.input.prepare();
+        if SDL_Init(SDL_INIT_VIDEO) { Ok(()) } else { Err(no_window(&sdl_error())) }
+    };
+    let games = look.games()?;
     if games.is_empty() {
         return Err(problem("not-a-movie", format!("there is no Flash or Shockwave game in {}", launch.path.display())));
     }
@@ -1056,15 +1085,9 @@ pub fn play(launch: Launch) -> Result<(), Problem> {
     let number = |name: &str, or: u64| game[name].as_u64().unwrap_or(or).clamp(1, 8192) as u32;
     let size = (number("width", 640), number("height", 480));
     let mut name = if launch.title.is_empty() { movie::name(&path) } else { launch.title.clone() };
+    began?;
     unsafe {
-        SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, c"1".as_ptr());
-        SDL_SetHint(SDL_HINT_RENDER_DRIVER, c"opengl,vulkan,opengles2,software".as_ptr());
         SDL_SetAppMetadata(c(&name).as_ptr(), null(), c"pogue".as_ptr());
-        launch.input.prepare();
-        let no_window = |what: &str| problem("no-window", format!("no window can be shown: {what}"));
-        if !SDL_Init(SDL_INIT_VIDEO) {
-            return Err(no_window(&sdl_error()));
-        }
         limit_libdecor();
         WAKE.store(SDL_RegisterEvents(1), SeqCst);
 

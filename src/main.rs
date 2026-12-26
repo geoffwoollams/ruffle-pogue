@@ -97,9 +97,9 @@ fn command(words: &[&OsStr]) -> Result<i32, Problem> {
         ("version", []) => println!("{}", env!("RUFFLE_POGUE_VERSION")),
         ("settings", []) => common::print(&settings::list()),
         ("controllers", []) => input::print()?,
-        ("info", [path]) => common::print(&window::find(path)?.into()),
+        ("info", [path]) => common::print(&window::Look::begin(path)?.games()?.into()),
         ("saves", [path]) => {
-            let ids: Vec<_> = window::find(path)?.iter().filter_map(window::checked_id).map(|id| saves::relative(&id).to_string_lossy().into_owned()).collect();
+            let ids: Vec<_> = window::Look::begin(path)?.games()?.iter().filter_map(window::checked_id).map(|id| saves::relative(&id).to_string_lossy().into_owned()).collect();
             common::print(&serde_json::json!({"saves": ids, "shared": false}));
         }
         ("launch", [path]) => {
