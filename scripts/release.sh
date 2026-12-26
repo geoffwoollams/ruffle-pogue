@@ -1,16 +1,17 @@
 #!/bin/bash
 # Build what a ruffle-pogue release publishes into dist/<tag>/, and write downloads_ruffle.txt for it.
-# usage: scripts/release.sh <tag>    on a clean checkout, tagged <tag>
+# usage: scripts/release.sh [--no-arm64] <tag>    on a clean checkout, tagged <tag>
 # Then publish dist/<tag>/* as the GitHub release <tag> and commit downloads_ruffle.txt.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+arm64=1; [ "${1:-}" != --no-arm64 ] || { arm64=; shift; }
 tag=$1 out=dist/$1
 [ "$(git describe --tags --always --dirty)" = "$tag" ] || { echo "not a clean checkout of $tag" >&2; exit 1; }
 scripts/prepare.sh
-scripts/build.sh
-scripts/build.sh --escape
+scripts/build.sh $([ -n "$arm64" ] || echo --x86_64)
+scripts/build.sh --escape $([ -n "$arm64" ] || echo --x86_64)
 tests/run.sh
-tests/aarch64.sh
+[ -z "$arm64" ] || tests/aarch64.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$out" "$work/ruffle-pogue"
@@ -24,14 +25,14 @@ echo "$tag" > "$work/source/ruffle-pogue-$tag/VERSION"
 pack "$out/ruffle-pogue-source.tar.xz" -C "$work/source" "ruffle-pogue-$tag"
 cp dist/ruffle-pogue "$work/ruffle-pogue/"
 pack "$out/ruffle-pogue-x86_64.tar.xz" -C "$work/ruffle-pogue" .
-cp dist/aarch64/ruffle-pogue "$work/ruffle-pogue/"
-pack "$out/ruffle-pogue-aarch64.tar.xz" -C "$work/ruffle-pogue" .
+[ -z "$arm64" ] || cp dist/aarch64/ruffle-pogue "$work/ruffle-pogue/"
+[ -z "$arm64" ] || pack "$out/ruffle-pogue-aarch64.tar.xz" -C "$work/ruffle-pogue" .
 entry() { echo "$1 $tag $(sha256sum "$out/$2" | cut -d' ' -f1) 0 https://github.com/geoffwoollams/ruffle-pogue/releases/download/$tag/$2"; }
 {
     sed -n '1,/^# ---- entries/p' downloads_ruffle.txt
     echo
     entry runtime ruffle-pogue-x86_64.tar.xz
-    entry runtime/arm64 ruffle-pogue-aarch64.tar.xz
+    [ -z "$arm64" ] || entry runtime/arm64 ruffle-pogue-aarch64.tar.xz
 } > "$work/list"
 cp "$work/list" downloads_ruffle.txt
 (cd "$out" && sha256sum -- *.tar.xz > SHA256SUMS && sha256sum -c --quiet SHA256SUMS)
