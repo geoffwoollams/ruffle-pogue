@@ -32,7 +32,7 @@ fontdb = "0.23"
 libc = "0.2"
 serde_json = { version = "1.0.150", features = ["preserve_order"] }
 sha2 = "0.11.3"
-tracing = "0.1.43"
+tracing = { version = "0.1.43", features = ["release_max_level_info"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "fmt", "env-filter", "tracing-log"] }
 url = "2.5.9"
 

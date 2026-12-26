@@ -18,7 +18,7 @@ for option; do
 done
 jobs=${JOBS:-$(nproc)}
 version=$(cat VERSION 2>/dev/null || git describe --tags --always --dirty 2>/dev/null || echo dev)
-sdl3=$(cat <(awk '$1 == "SDL3" {print $3}' upstream.txt) patches/SDL3/*.patch | sha256sum | cut -c1-12)
+sdl3=$(cat <(awk '$1 == "SDL3" {print $3}' upstream.txt) patches/SDL3/*.patch scripts/sdl.sh | sha256sum | cut -c1-12)
 [ -e build/prepared ] && [ -z "$(find patches upstream.txt -newer build/prepared)" ] || scripts/prepare.sh
 # an image is made again when its Dockerfile, or the image it starts from, is newer
 image() { # NAME FOLDER STAMP OLDER-THAN...
