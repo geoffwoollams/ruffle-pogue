@@ -59,15 +59,15 @@ pub fn print(json: &serde_json::Value) {
     let _ = writeln!(std::io::stdout(), "{}", serde_json::to_string_pretty(json).unwrap_or_default());
 }
 
-/// RUFFLE_POGUE_DATA, or ruffle-pogue in the desktop's folder for data
+/// RUFFLE_POGUE_DATA, or pogue/runnerdata/ruffle-pogue in the desktop's folder for data
 pub fn data_folder() -> PathBuf {
     let named = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| !p.as_os_str().is_empty());
     if let Some(folder) = named("RUFFLE_POGUE_DATA") {
         return std::path::absolute(&folder).unwrap_or(folder);
     }
     match named("XDG_DATA_HOME") {
-        Some(data) if data.is_absolute() => data.join("ruffle-pogue"),
-        _ => named("HOME").unwrap_or_else(|| "/".into()).join(".local/share/ruffle-pogue"),
+        Some(data) if data.is_absolute() => data.join("pogue/runnerdata/ruffle-pogue"),
+        _ => named("HOME").unwrap_or_else(|| "/".into()).join(".local/share/pogue/runnerdata/ruffle-pogue"),
     }
 }
 
