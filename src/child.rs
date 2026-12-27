@@ -8,7 +8,8 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering::*};
-use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::common::log;
@@ -23,9 +24,35 @@ pub struct Child {
     socket: OwnedFd,
     bell: OwnedFd,
     pub shared: Shared,
-    messages: Receiver<FromPlayer>,
+    messages: Messages,
     waiting: VecDeque<ToPlayer>,
     log: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Who holds it hears the player: the main thread, or who ends the program in its place
+type Messages = Arc<Mutex<Receiver<FromPlayer>>>;
+
+/// What is needed to end the player and hear its last words without the main thread
+pub struct Other {
+    socket: OwnedFd,
+    messages: Messages,
+}
+
+impl Other {
+    /// Tells the player to end and gives `take` what it says until then, for so long at most. The main thread hears nothing from here on
+    pub fn end(self, patience: Duration, mut take: impl FnMut(FromPlayer)) {
+        let messages = std::mem::ManuallyDrop::new(self.messages.lock().unwrap_or_else(|e| e.into_inner()));
+        let until = Instant::now() + patience;
+        let mut told = false;
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            told = told || send(self.socket.as_raw_fd(), &ToPlayer::End.pack(), false);
+            match messages.recv_timeout(left.min(Duration::from_millis(50))) {
+                Ok(FromPlayer::Ended | FromPlayer::Trouble(..)) | Err(RecvTimeoutError::Disconnected) => return,
+                Ok(message) => take(message),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
 }
 
 pub enum Next {
@@ -106,11 +133,15 @@ impl Child {
             drop(tell);
             wake();
         });
-        Ok(Child { process, socket, bell, shared, messages, waiting: VecDeque::new(), log })
+        Ok(Child { process, socket, bell, shared, messages: Arc::new(Mutex::new(messages)), waiting: VecDeque::new(), log })
     }
 
     pub fn id(&self) -> u32 {
         self.process.id()
+    }
+
+    pub fn other(&self) -> std::io::Result<Other> {
+        Ok(Other { socket: self.socket.try_clone()?, messages: self.messages.clone() })
     }
 
     pub fn bell(&self) -> RawFd {
@@ -140,7 +171,7 @@ impl Child {
     }
 
     pub fn next(&mut self) -> Next {
-        match self.messages.try_recv() {
+        match self.messages.lock().unwrap_or_else(|e| e.into_inner()).try_recv() {
             Ok(message) => Next::Message(message),
             Err(TryRecvError::Empty) => Next::Nothing,
             Err(TryRecvError::Disconnected) => Next::Gone,
@@ -148,7 +179,7 @@ impl Child {
     }
 
     pub fn wait_next(&mut self, time: Duration) -> Option<FromPlayer> {
-        self.messages.recv_timeout(time).ok()
+        self.messages.lock().unwrap_or_else(|e| e.into_inner()).recv_timeout(time).ok()
     }
 
     /// Its memory, in bytes

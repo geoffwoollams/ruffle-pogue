@@ -1,0 +1,13 @@
+Controllers that are open are looked at every 4 ms while there are no events, and not every millisecond.
+
+--- a/src/events/SDL_events.c
++++ b/src/events/SDL_events.c
+@@ -57,7 +57,7 @@
+ #define ENUMERATION_POLL_INTERVAL_NS (3 * SDL_NS_PER_SECOND)
+ 
+ // Determines how often to pump events if joysticks or sensors are actively being read
+-#define EVENT_POLL_INTERVAL_NS SDL_MS_TO_NS(1)
++#define EVENT_POLL_INTERVAL_NS SDL_MS_TO_NS(4)
+ 
+ // Determines how often to pump events if tray items are active
+ #define TRAY_POLL_INTERVAL_NS SDL_MS_TO_NS(50)

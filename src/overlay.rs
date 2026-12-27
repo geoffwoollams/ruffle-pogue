@@ -85,6 +85,8 @@ unsafe extern "C" {
     pub fn pogue_overlay_layers(overlay: *mut Overlay, layers: *mut Layer) -> i32;
     pub fn pogue_overlay_next_change(overlay: *mut Overlay) -> i32;
     pub fn pogue_overlay_picture_rect(overlay: *mut Overlay, x: *mut i32, y: *mut i32, width: *mut i32, height: *mut i32);
+    pub fn pogue_overlay_bar_height(overlay: *mut Overlay) -> i32;
+    pub fn pogue_overlay_spot(overlay: *mut Overlay, x: f32, y: f32) -> i32;
     pub fn pogue_overlay_has_input(overlay: *mut Overlay) -> bool;
     pub fn pogue_overlay_open(overlay: *mut Overlay);
     pub fn pogue_overlay_close(overlay: *mut Overlay);

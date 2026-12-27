@@ -11,6 +11,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::common::{data_folder, log, read_file, write_file};
+use crate::wire::FromPlayer;
 
 /// Of one save, of all of a game's together, and how many
 pub const MOST: u64 = 16 << 20;
@@ -285,6 +286,16 @@ impl Saves {
     fn finish(&mut self) {
         if let Some((file, _, data)) = self.coming.take_if(|(_, size, data)| data.len() == *size) {
             self.writer.add(file, Some(Arc::new(data)));
+        }
+    }
+
+    /// What the player says of its saves
+    pub fn take(&mut self, message: FromPlayer) {
+        match message {
+            FromPlayer::Save { name, size } => self.begin(&name, size),
+            FromPlayer::SaveMore(bytes) => self.more(&bytes),
+            FromPlayer::SaveGone(name) => self.remove(&name),
+            _ => {}
         }
     }
 

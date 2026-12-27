@@ -1,0 +1,126 @@
+Less work for the same: rounding without a call to the C library, two corners instead of four for a rectangle that isn't turned, and a shorter
+way to a property's place.
+
+--- a/core/src/avm1/property_map.rs
++++ b/core/src/avm1/property_map.rs
+@@ -201,7 +201,12 @@
+ }
+ 
+ fn swf_hash_string_ignore_case<H: Hasher>(s: &WStr, state: &mut H) {
++    // One round of the hash for most letters, not two
+     s.iter()
+-        .for_each(|c| string_utils::swf_to_lowercase(c).hash(state));
++        .map(string_utils::swf_to_lowercase)
++        .for_each(|c| match u8::try_from(c) {
++            Ok(c) => state.write_u8(c),
++            Err(_) => state.write_u16(c),
++        });
+     state.write_u8(0xff);
+ }
+--- a/render/src/matrix.rs
++++ b/render/src/matrix.rs
+@@ -234,6 +234,18 @@
+             return Default::default();
+         }
+ 
++        // Neither turned nor skewed: each side has a place of its own
++        if self.b == 0.0 && self.c == 0.0 {
++            let p0 = self * Point::new(rhs.x_min, rhs.y_min);
++            let p1 = self * Point::new(rhs.x_max, rhs.y_max);
++            return Rectangle {
++                x_min: p0.x.min(p1.x),
++                x_max: p0.x.max(p1.x),
++                y_min: p0.y.min(p1.y),
++                y_max: p0.y.max(p1.y),
++            };
++        }
++
+         let p0 = self * Point::new(rhs.x_min, rhs.y_min);
+         let p1 = self * Point::new(rhs.x_min, rhs.y_max);
+         let p2 = self * Point::new(rhs.x_max, rhs.y_min);
+@@ -289,7 +301,21 @@
+ /// (e.g., both 1.5 and 2.5 will round to 2).
+ /// This is the rounding method used by Flash for the above transforms.
+ /// This also clamps out-of-range values and NaN to `i32::MIN`.
++#[inline]
+ fn round_to_i32(f: f32) -> i32 {
++    // Without SSE 4.1 the function below is a call to the C library, for what this instruction does
++    // too: to even, and MIN for what is out of range
++    #[cfg(target_arch = "x86_64")]
++    {
++        use core::arch::x86_64::{_mm_cvtss_si32, _mm_set_ss};
++        return if f.is_finite() {
++            // SAFETY: every x86-64 processor has SSE
++            unsafe { _mm_cvtss_si32(_mm_set_ss(f)) }
++        } else {
++            0
++        };
++    }
++    #[cfg(not(target_arch = "x86_64"))]
+     if f.is_finite() {
+         if f < 2_147_483_648.0_f32 {
+             f.round_ties_even() as i32
+@@ -987,7 +1013,45 @@
+     );
+ 
+     #[test]
++    fn test_a_straight_rectangle_is_as_a_turned_one() {
++        let all = [0.0, -0.0, 1.0, -1.5, 0.333, 1e7, f32::NAN, f32::INFINITY];
++        let sides = [i32::MIN, -4001, -1, 0, 3, 7777, i32::MAX];
++        for (a, d) in all.iter().flat_map(|a| all.iter().map(move |d| (*a, *d))) {
++            let m = Matrix {
++                a,
++                b: 0.0,
++                c: 0.0,
++                d,
++                tx: Twips::new(5),
++                ty: Twips::new(-9),
++            };
++            for (x, y) in sides.iter().flat_map(|x| sides.iter().map(move |y| (*x, *y))) {
++                let of = |x: i32, y: i32| m * Point::new(Twips::new(x), Twips::new(y));
++                let points = [of(x, y), of(x, 12), of(100, y), of(100, 12)];
++                let got = m * Rectangle {
++                    x_min: Twips::new(x),
++                    x_max: Twips::new(100),
++                    y_min: Twips::new(y),
++                    y_max: Twips::new(12),
++                };
++                assert_eq!(Some(got.x_min), points.iter().map(|p| p.x).min());
++                assert_eq!(Some(got.x_max), points.iter().map(|p| p.x).max());
++                assert_eq!(Some(got.y_min), points.iter().map(|p| p.y).min());
++                assert_eq!(Some(got.y_max), points.iter().map(|p| p.y).max());
++            }
++        }
++    }
++
++    #[test]
+     fn test_round_to_i32() {
++        for f in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.4, 0.5] {
++            assert_eq!(round_to_i32(f), 0);
++        }
++        for f in [2_147_483_648.0, 9e30, -2_147_483_648.0, -9e30] {
++            assert_eq!(round_to_i32(f), i32::MIN);
++        }
++        assert_eq!(round_to_i32(-1.5), -2);
++        assert_eq!(round_to_i32(2_147_483_520.0), 2_147_483_520);
+         assert_eq!(round_to_i32(0.0), 0);
+         assert_eq!(round_to_i32(2.0), 2);
+         assert_eq!(round_to_i32(2.1), 2);
+--- a/wstr/src/utils.rs
++++ b/wstr/src/utils.rs
+@@ -86,11 +86,15 @@
+ 
+ /// Maps a UCS2 code unit to its lowercase variant according to the Flash Player.
+ /// Note that this mapping is different that Rust's `to_lowercase`.
++#[inline]
+ pub fn swf_to_lowercase(c: u16) -> u16 {
+     if c < 0x80 {
+         return (c as u8).to_ascii_lowercase().into();
+     }
++    other_to_lowercase(c)
++}
+ 
++fn other_to_lowercase(c: u16) -> u16 {
+     match LOWERCASE_TABLE.binary_search_by(|&(key, _)| key.cmp(&c)) {
+         Ok(i) => LOWERCASE_TABLE[i].1,
+         Err(_) => c,

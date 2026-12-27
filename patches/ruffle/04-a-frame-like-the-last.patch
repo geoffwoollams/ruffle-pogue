@@ -1,0 +1,210 @@
+A frame that is drawn from the same as the one before isn't drawn again, where the target can show that one once more.
+
+--- a/render/src/commands.rs
++++ b/render/src/commands.rs
+@@ -54,6 +54,13 @@
+         Self::default()
+     }
+ 
++    /// Whether both draw the same, as long as no bitmap in them has other contents since. False
++    /// where that can't be told
++    pub fn is_same(&self, other: &Self) -> bool {
++        self.commands.len() == other.commands.len()
++            && (self.commands.iter().zip(&other.commands)).all(|(a, b)| a.is_same(b))
++    }
++
+     #[inline]
+     pub fn is_empty(&self) -> bool {
+         self.commands.is_empty()
+@@ -240,3 +247,92 @@
+     PopMask,
+     Blend(CommandList, RenderBlendMode),
+ }
++
++impl Command {
++    fn is_same(&self, other: &Self) -> bool {
++        use Command::*;
++        match (self, other) {
++            (
++                RenderBitmap {
++                    bitmap: a,
++                    transform: a_transform,
++                    smoothing: a_smoothing,
++                    pixel_snapping: a_snapping,
++                    region: a_region,
++                },
++                RenderBitmap {
++                    bitmap: b,
++                    transform: b_transform,
++                    smoothing: b_smoothing,
++                    pixel_snapping: b_snapping,
++                    region: b_region,
++                },
++            ) => {
++                a == b
++                    && a_transform == b_transform
++                    && a_smoothing == b_smoothing
++                    && a_snapping == b_snapping
++                    && a_region == b_region
++            }
++            (
++                RenderShape {
++                    shape: a,
++                    transform: a_transform,
++                },
++                RenderShape {
++                    shape: b,
++                    transform: b_transform,
++                },
++            ) => std::sync::Arc::ptr_eq(&a.0, &b.0) && a_transform == b_transform,
++            (
++                RenderAlphaMask {
++                    maskee_commands: a,
++                    mask_commands: a_mask,
++                },
++                RenderAlphaMask {
++                    maskee_commands: b,
++                    mask_commands: b_mask,
++                },
++            ) => a.is_same(b) && a_mask.is_same(b_mask),
++            (
++                DrawRect {
++                    color: a,
++                    matrix: a_matrix,
++                },
++                DrawRect {
++                    color: b,
++                    matrix: b_matrix,
++                },
++            )
++            | (
++                DrawLine {
++                    color: a,
++                    matrix: a_matrix,
++                },
++                DrawLine {
++                    color: b,
++                    matrix: b_matrix,
++                },
++            )
++            | (
++                DrawLineRect {
++                    color: a,
++                    matrix: a_matrix,
++                },
++                DrawLineRect {
++                    color: b,
++                    matrix: b_matrix,
++                },
++            ) => a == b && a_matrix == b_matrix,
++            (PushMask, PushMask)
++            | (ActivateMask, ActivateMask)
++            | (DeactivateMask, DeactivateMask)
++            | (PopMask, PopMask) => true,
++            (Blend(a, RenderBlendMode::Builtin(a_mode)), Blend(b, RenderBlendMode::Builtin(b_mode))) => {
++                a_mode == b_mode && a.is_same(b)
++            }
++            // What Stage3D and shaders draw changes without a word
++            _ => false,
++        }
++    }
++}
+--- a/render/wgpu/src/backend.rs
++++ b/render/wgpu/src/backend.rs
+@@ -83,6 +83,8 @@
+     chunk_buffers: ChunkBuffers,
+     active_frame: ActiveFrame,
+     profiler: GpuProfiler,
++    /// What the frame that was submitted last was drawn from, while the bitmaps in it are as they were
++    last_frame: Option<(Color, CommandList)>,
+ }
+ 
+ impl WgpuRenderBackend<SwapChainTarget> {
+@@ -280,6 +282,7 @@
+             chunk_buffers,
+             active_frame,
+             profiler,
++            last_frame: None,
+         })
+     }
+ 
+@@ -427,6 +430,7 @@
+ 
+ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
+     fn set_viewport_dimensions(&mut self, dimensions: ViewportDimensions) {
++        self.last_frame = None;
+         // Avoid panics from creating 0-sized framebuffers.
+         // TODO: find a way to bubble an error when the size is too large
+         let width = std::cmp::max(
+@@ -506,6 +510,7 @@
+     }
+ 
+     fn set_quality(&mut self, quality: StageQuality) {
++        self.last_frame = None;
+         self.surface = Surface::new(
+             &self.descriptors,
+             quality,
+@@ -551,6 +556,17 @@
+         commands: CommandList,
+         cache_entries: Vec<BitmapCacheEntry>,
+     ) {
++        // Many frames are like the one before
++        if cache_entries.is_empty()
++            && let Some((last_clear, last)) = &self.last_frame
++            && *last_clear == clear
++            && last.is_same(&commands)
++            && self.target.repeat()
++        {
++            return;
++        }
++        self.last_frame = Some((clear, commands.clone()));
++
+         let Some(frame_output) = self.target.get_next_texture() else {
+             // Attempt to recreate the swap chain in this case.
+             self.target.resize(
+@@ -743,6 +759,7 @@
+         bitmap: Bitmap<'_>,
+         mut region: PixelRegion,
+     ) -> Result<(), BitmapError> {
++        self.last_frame = None;
+         if region.width() == 0 || region.height() == 0 {
+             // Nothing to do. It's important to bail out now, as the
+             // write_texture call panics when the source buffer is of zero size.
+@@ -797,6 +814,7 @@
+         quality: StageQuality,
+         bounds: PixelRegion,
+     ) -> Option<Box<dyn SyncHandle>> {
++        self.last_frame = None;
+         let texture = as_texture(&handle);
+ 
+         let extent = wgpu::Extent3d {
+@@ -868,6 +886,7 @@
+         dest_point: (i32, i32),
+         filter: Filter,
+     ) -> Option<Box<dyn SyncHandle>> {
++        self.last_frame = None;
+         let source_texture = as_texture(&source);
+         let dest_texture = as_texture(&destination);
+ 
+@@ -965,6 +984,7 @@
+         arguments: &[PixelBenderShaderArgument],
+         target: &PixelBenderTarget,
+     ) -> Result<PixelBenderOutput, BitmapError> {
++        self.last_frame = None;
+         let output_channels = shader
+             .0
+             .parsed_shader()
+--- a/render/wgpu/src/target.rs
++++ b/render/wgpu/src/target.rs
+@@ -35,6 +35,11 @@
+         command_buffers: I,
+         frame: Self::Frame,
+     ) -> wgpu::SubmissionIndex;
++
++    /// Shows the frame that was submitted last once more, if it can.
++    fn repeat(&self) -> bool {
++        false
++    }
+ }
+ 
+ #[derive(Debug)]

@@ -1,0 +1,110 @@
+A shape is drawn once for as long as it looks the same, not again in each frame.
+
+--- a/vm-rust/src/rendering_gpu/webgl2/mod.rs
++++ b/vm-rust/src/rendering_gpu/webgl2/mod.rs
+@@ -66,6 +66,18 @@
+     start_ms: i64,
+ }
+ 
++/// What a shape's picture is made of
++#[derive(PartialEq, Eq, Hash)]
++struct ShapeKey {
++    size: (u32, u32),
++    kind: std::mem::Discriminant<crate::director::enums::ShapeType>,
++    pattern: u16,
++    look: [u8; 3],
++    colors: ((u8, u8, u8), (u8, u8, u8)),
++    tile_palette: Option<Vec<(u8, u8, u8)>>,
++    keyed: bool,
++}
++
+ /// WebGL2 hardware-accelerated renderer
+ ///
+ /// This renderer uses WebGL2 to offload compositing to the GPU,
+@@ -98,6 +110,8 @@
+     pub debug_selected_channel_num: Option<i16>,
+     /// Solid color texture cache (keyed by RGB tuple)
+     solid_color_textures: HashMap<(u8, u8, u8), web_sys::WebGlTexture>,
++    /// Drawn shapes, and the frame each was last shown in
++    shape_textures: HashMap<ShapeKey, (web_sys::WebGlTexture, u64)>,
+     /// Current preview member reference
+     preview_member_ref: Option<CastMemberRef>,
+     /// Preview font size override
+@@ -211,6 +225,7 @@
+             frame_count: 0,
+             debug_selected_channel_num: None,
+             solid_color_textures: HashMap::new(),
++            shape_textures: HashMap::new(),
+             preview_member_ref: None,
+             preview_font_size: None,
+             preview_container_element: None,
+@@ -827,6 +842,14 @@
+         // Advance texture cache frame counters
+         self.texture_cache.next_frame();
+         self.rendered_text_cache.next_frame();
++        let now = self.frame_count;
++        self.shape_textures.retain(|_, (texture, shown)| {
++            let keep = now - *shown <= 10;
++            if !keep {
++                self.context.gl().delete_texture(Some(texture));
++            }
++            keep
++        });
+ 
+         // Get sorted channel numbers for current frame
+         let sorted_channels: Vec<(i16, i32)> = player
+@@ -3595,7 +3618,7 @@
+         let owns_dynamic_texture = matches!(
+             texture_source,
+             TextureSource::VectorShapeBitmap { .. }
+-                | TextureSource::ShapeBitmap { .. }
++                | TextureSource::ShapeBitmap { custom_tile: Some(_), .. }
+                 | TextureSource::ButtonBitmap { .. }
+         );
+ 
+@@ -4055,9 +4078,25 @@
+             }
+             TextureSource::ShapeBitmap {
+                 width, height, shape_info, fg_color, bg_color, tile_palette, custom_tile,
+-            } => {
++            } => 'shape: {
+                 use crate::director::enums::ShapeType;
+ 
++                // Everything that its picture depends on. One with a tile of the movie's own is drawn each time
++                let keyed = matches!(ink, 2 | 3 | 4 | 6 | 33 | 34 | 35 | 36 | 38 | 40);
++                let key = custom_tile.is_none().then(|| ShapeKey {
++                    size: (width, height),
++                    kind: std::mem::discriminant(&shape_info.shape_type),
++                    pattern: shape_info.pattern,
++                    look: [shape_info.fill_type, shape_info.line_thickness, shape_info.line_direction],
++                    colors: (fg_color, bg_color),
++                    tile_palette: tile_palette.clone(),
++                    keyed,
++                });
++                if let Some((texture, shown)) = key.as_ref().and_then(|key| self.shape_textures.get_mut(key)) {
++                    *shown = self.frame_count;
++                    break 'shape texture.clone();
++                }
++
+                 let w = width as i32;
+                 let h = height as i32;
+ 
+@@ -4203,7 +4242,7 @@
+                 // baking these texels away would leave it drawing nothing. Ink 41
+                 // (Darken) does not key at all (it is a fore/back duotone remap),
+                 // and 8/9 (Matte, Mask) resolve transparency by their own paths.
+-                if matches!(ink, 2 | 3 | 4 | 6 | 33 | 34 | 35 | 36 | 38 | 40) {
++                if keyed {
+                     let (kr, kg, kb) = bg_color;
+                     for px in shape_bitmap.data.chunks_exact_mut(4) {
+                         if px[3] != 0 && px[0] == kr && px[1] == kg && px[2] == kb {
+@@ -4219,6 +4258,9 @@
+                 if self.context.upload_texture_rgba(&texture, width, height, &shape_bitmap.data).is_err() {
+                     return;
+                 }
++                if let Some(key) = key {
++                    self.shape_textures.insert(key, (texture.clone(), self.frame_count));
++                }
+                 texture
+             }
+             TextureSource::VectorShapeBitmap {

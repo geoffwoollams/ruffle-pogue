@@ -405,10 +405,27 @@ on_x11() { # TEST FOLDER: one in Python, on a hidden display, whose last line is
     for ((i = 0; i < ${right:-0}; i++)); do ok; done
     for ((i = 0; i < ${wrong:-1}; i++)); do echo bad >> "$count"; done
 }
+stuck() { # its window can be closed, and it can be told to end, while the graphics driver doesn't answer; and what it has saved is there
+    local each start
+    for each in close button term; do
+        [ $each = term ] && set -- "later 60 close" || set -- "later 2 $each"
+        mkdir -p "$work/stuck-$each"; start=$SECONDS
+        [ $each != term ] || (
+            for ((i = 0; i < 300 * slower; i++)); do grep -qs "^hang" "$work/stuck-term/data/log.txt" && break; sleep 0.1; done
+            sleep 1; pkill -TERM -f "^$program launch .*--title stuck-term$"
+        ) &
+        play stuck-$each "$movies/game.dcr" 0 --title stuck-$each <<< "70 key a 10
+100 $1
+102 hang"
+        logged stuck-$each "^hang"; logged stuck-$each "by force"
+        [ $((SECONDS - start)) -lt $((12 * slower)) ] && ok || bad "stuck-$each: ends after $((SECONDS - start)) s"
+        [ "$(cat "$work"/stuck-$each/data/saves/DCR-*/key.sol)" = a ] && ok || bad "stuck-$each: a save is lost"
+    done
+}
 within() { on_x11 part.py part; }
 unseen() { on_x11 unseen.py unseen; }
 part 1 looks; part 2 plays; part 3 sizes; part 4 harms; part 5 fills; part 6 floods; part 7 wrongs; part 8 escapes; part 9 shockwave
-part 0 within; part 10 late; part 11 stills; part 12 rests; part 13 calm; part 14 silent; part 15 unseen; part 16 slow
+part 0 within; part 10 late; part 11 stills; part 12 rests; part 13 calm; part 14 silent; part 15 unseen; part 16 slow; part 17 stuck
 wait
 count=$work/all.count
 for log in "$work"/{?,1?}.log; do

@@ -4,23 +4,23 @@
 use sdl3_sys::everything::*;
 use std::collections::BTreeSet;
 use std::ffi::{CStr, c_char, c_int, c_void};
-use std::os::fd::{AsRawFd, IntoRawFd};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::*};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
 use std::time::{Duration, Instant};
 
-use crate::child::{self, Child, Next, PLAYER};
+use crate::child::{self, Child, Next};
 use crate::common::{self, Problem, data_folder, log, problem};
 use crate::input::{Input, c, sdl_error, text};
 use crate::keys;
 use crate::overlay::{self, *};
 use crate::player::Start;
-use crate::saves::{self, Opened, Saves};
+use crate::saves::{Opened, Saves};
 use crate::script::Script;
 use crate::settings::{self, Press};
-use crate::wire::{Bell, Cursor, FromPlayer, Key, SOUND_RATE, Sound, ToPlayer, Trouble, plain, socket_pair};
+use crate::watch::{self, Desk};
+use crate::wire::{Bell, Cursor, FromPlayer, Key, SOUND_RATE, Sound, ToPlayer, Trouble, plain};
 use crate::{flash, inside, movie};
 
 pub struct Launch {
@@ -33,10 +33,6 @@ pub struct Launch {
 const POINTER_IDLE: Duration = Duration::from_secs(3);
 const FIRST_ITEM: u32 = 100;
 
-/// Told to end, by a signal
-static ENDING: AtomicBool = AtomicBool::new(false);
-/// The bell that a signal rings
-static SIGNAL: AtomicI32 = AtomicI32::new(-1);
 static WAKE: AtomicU32 = AtomicU32::new(0);
 static WOKEN: AtomicBool = AtomicBool::new(false);
 
@@ -64,45 +60,6 @@ unsafe fn limit_libdecor() {
             WAYLAND_libdecor_dispatch = Some(dispatch_libdecor);
         }
     }
-}
-
-extern "C" fn end(_: c_int) {
-    ENDING.store(true, SeqCst);
-    // (what is interrupted may be about to look at its own error)
-    unsafe {
-        let error = *libc::__errno_location();
-        Bell(SIGNAL.load(SeqCst)).ring();
-        *libc::__errno_location() = error;
-    }
-}
-
-fn signals() -> std::io::Result<()> {
-    let (rings, listens) = socket_pair()?;
-    SIGNAL.store(rings.into_raw_fd(), SeqCst);
-    unsafe {
-        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-            libc::signal(signal, end as extern "C" fn(c_int) as libc::sighandler_t);
-        }
-        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
-    }
-    // Should the main thread be stuck in a driver: the player ends with this process
-    std::thread::Builder::new().name("signals".into()).spawn(move || {
-        while !ENDING.load(SeqCst) {
-            Bell(listens.as_raw_fd()).wait();
-        }
-        wake();
-        std::thread::sleep(Duration::from_millis(3500));
-        let saved = saves::wait_while_written();
-        log("error the program doesn't end by itself, and is ended by force");
-        let player = PLAYER.load(SeqCst);
-        unsafe {
-            if player > 0 {
-                libc::kill(player, libc::SIGKILL);
-            }
-            libc::_exit(if saved { 0 } else { common::fail(&problem("save-failed", "a save can't be written in time")) })
-        }
-    })?;
-    Ok(())
 }
 
 /// From another thread: there is something to read, or it is told to end
@@ -202,11 +159,14 @@ struct Window {
     cursors: [*mut SDL_Cursor; 5],
     overlay: *mut Overlay,
     helper: *mut Helper,
+    desk: Desk,
     child: Child,
-    saves: Saves,
+    saves: Arc<Mutex<Saves>>,
     speaker: Option<Speaker>,
     input: Input,
     script: Option<Script>,
+    /// For tests: the driver doesn't come back from the next picture
+    hang: bool,
 
     /// the game's own size, and what the player was told to draw
     size: (u32, u32),
@@ -294,6 +254,10 @@ impl Window {
         }
     }
 
+    fn saves(&self) -> MutexGuard<'_, Saves> {
+        self.saves.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn menu_open(&self) -> bool {
         unsafe { pogue_overlay_has_input(self.overlay) }
     }
@@ -326,9 +290,7 @@ impl Window {
                 if on { SDL_StartTextInput(self.window) } else { SDL_StopTextInput(self.window) };
             },
             FromPlayer::Items(items) => self.show_items(&items),
-            FromPlayer::Save { name, size } => self.saves.begin(&name, size),
-            FromPlayer::SaveMore(bytes) => self.saves.more(&bytes),
-            FromPlayer::SaveGone(name) => self.saves.remove(&name),
+            FromPlayer::Save { .. } | FromPlayer::SaveMore(_) | FromPlayer::SaveGone(_) => self.saves().take(message),
             FromPlayer::Trouble(trouble, text) => {
                 let code = match trouble {
                     Trouble::NotConfined => "not-confined",
@@ -378,7 +340,8 @@ impl Window {
                 SDL_SetTextureBlendMode(self.picture, SDL_BLENDMODE_NONE);
                 self.picture_size = (width, height);
             }
-            SDL_UpdateTexture(self.picture, null(), pixels.cast(), width as c_int * 4);
+            let picture = self.picture;
+            self.desk.away(|| SDL_UpdateTexture(picture, null(), pixels.cast(), width as c_int * 4));
         }
     }
 
@@ -651,7 +614,7 @@ impl Window {
         if let Some(volume) = self.new_volume.take()
             && settings::get("volume") == "last"
         {
-            self.saves.keep(data_folder().join("volume"), volume.to_string().into_bytes());
+            self.saves().keep(data_folder().join("volume"), volume.to_string().into_bytes());
         }
     }
 
@@ -763,7 +726,16 @@ impl Window {
             if let Some(path) = keep {
                 save_surface(SDL_RenderReadPixels(renderer, null()), path);
             }
-            SDL_RenderPresent(renderer);
+            let hang = std::mem::take(&mut self.hang);
+            self.desk.away(|| {
+                if hang {
+                    log("hang: draw");
+                    loop {
+                        std::thread::sleep(Duration::from_secs(1));
+                    }
+                }
+                SDL_RenderPresent(renderer)
+            });
         }
         (self.dirty, self.exposed) = (false, false);
     }
@@ -868,6 +840,26 @@ impl Window {
                 "stop" => unsafe {
                     libc::kill(self.child.id() as i32, libc::SIGSTOP);
                 },
+                // a driver that is stuck, and what is done to the window meanwhile, after so many seconds
+                "hang" => (self.hang, self.dirty) = (true, true),
+                "later" => {
+                    let (time, button) = (Duration::from_secs_f32(number(1)), words.get(2).is_some_and(|w| w == "button"));
+                    let mut width = 0;
+                    unsafe { SDL_GetWindowSize(self.window, &mut width, null_mut()) };
+                    std::thread::spawn(move || {
+                        std::thread::sleep(time);
+                        let mut event: SDL_Event = unsafe { std::mem::zeroed() };
+                        if button {
+                            event.r#type = SDL_EVENT_MOUSE_BUTTON_UP.0 as u32;
+                            event.button.button = 1;
+                            (event.button.x, event.button.y) = (width as f32 - 10.0, 10.0);
+                        } else {
+                            event.r#type = SDL_EVENT_WINDOW_CLOSE_REQUESTED.0 as u32;
+                        }
+                        event.window.windowID = window;
+                        push(event);
+                    });
+                }
                 "held" => log(format!("held: {:?} {:?}, {}", self.typed, self.padded, if self.menu_open() { "menu" } else { "game" })),
                 "report" => log(format!(
                     "report: {} pictures a second, {} shown, {} MB, beats {}, picture {}x{}, {}",
@@ -884,7 +876,7 @@ impl Window {
         // What the player says in one turn has an end, so that the window goes on whatever it does
         const MESSAGES_TIME: Duration = Duration::from_millis(10);
         let mut more = false;
-        while self.running && !ENDING.load(SeqCst) && !inside::GONE.load(SeqCst) {
+        while self.running && !watch::ending() && !inside::GONE.load(SeqCst) {
             self.run_script();
             unsafe {
                 let change = pogue_overlay_next_change(self.overlay);
@@ -974,7 +966,8 @@ impl Window {
 
     /// Tells the player to end, takes what it still has to save, and closes all
     fn close(mut self) -> Result<(), Problem> {
-        log(if ENDING.load(SeqCst) { "told to end" } else { "ended" });
+        log(if watch::ending() { "told to end" } else { "ended" });
+        watch::closing(&self.outcome);
         if self.outcome.is_ok() {
             // Frozen by a signal, it couldn't answer
             unsafe { libc::kill(self.child.id() as i32, libc::SIGCONT) };
@@ -983,11 +976,8 @@ impl Window {
             while let Some(left) = until.checked_duration_since(Instant::now()) {
                 self.child.flush();
                 match self.child.wait_next(left) {
-                    Some(FromPlayer::Save { name, size }) => self.saves.begin(&name, size),
-                    Some(FromPlayer::SaveMore(bytes)) => self.saves.more(&bytes),
-                    Some(FromPlayer::SaveGone(name)) => self.saves.remove(&name),
                     Some(FromPlayer::Ended | FromPlayer::Trouble(..)) | None => break,
-                    Some(_) => {}
+                    Some(message) => self.saves().take(message),
                 }
             }
         }
@@ -1004,8 +994,9 @@ impl Window {
             }
         }
         self.keep_volume();
+        let saves = self.saves.clone();
         let status = self.child.finish(Duration::from_millis(500));
-        let saved = self.saves.close();
+        let saved = saves.lock().unwrap().close();
         if !inside::GONE.load(SeqCst) {
             unsafe { SDL_Quit() };
         }
@@ -1013,7 +1004,7 @@ impl Window {
             log(format!("the player ended with {}", status.map_or("force".into(), child::describe)));
         }
         if self.outcome.is_ok() && !saved {
-            return Err(problem("save-failed", format!("a save can't be written in {}", self.saves.folder().display())));
+            return Err(problem("save-failed", format!("a save can't be written in {}", saves.lock().unwrap().folder().display())));
         }
         self.outcome
     }
@@ -1119,7 +1110,7 @@ pub fn play(launch: Launch) -> Result<(), Problem> {
     };
     common::start_log();
     log(format!("ruffle-pogue {}", env!("RUFFLE_POGUE_VERSION")));
-    signals().map_err(|e| problem("crashed", format!("the player can't be started: {e}")))?;
+    watch::signals(wake).map_err(|e| problem("crashed", format!("the player can't be started: {e}")))?;
 
     let number = |name: &str, or: u64| game[name].as_u64().unwrap_or(or).clamp(1, 8192) as u32;
     let size = (number("width", 640), number("height", 480));
@@ -1227,9 +1218,12 @@ pub fn play(launch: Launch) -> Result<(), Problem> {
         let cursors = [SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_POINTER, SDL_SYSTEM_CURSOR_TEXT, SDL_SYSTEM_CURSOR_MOVE].map(|c| SDL_CreateSystemCursor(c));
 
         let now = Instant::now();
+        let saves = Arc::new(Mutex::new(saves));
+        let other = child.other().map(|other| (other, saves.clone()));
+        let desk = other.and_then(|other| Desk::new(window, overlay, input.has_keyboard(), other)).map_err(|e| problem("crashed", format!("the player can't be started: {e}")))?;
         let mut all = Window {
             name, window, renderer, picture: null_mut(), picture_size: (0, 0), layers: [(null_mut(), 0); 3], layers_seen: vec![], pointer_picture, cursors, overlay, helper,
-            child, saves, speaker, input, script, size, asked: (first.w as u32, first.h as u32), ready: None, running: true, outcome: Ok(()), paused: false,
+            desk, child, saves, speaker, input, script, hang: false, size, asked: (first.w as u32, first.h as u32), ready: None, running: true, outcome: Ok(()), paused: false,
             dirty: true, unseen: false, late: false, exposed: false, typed: BTreeSet::new(), padded: BTreeSet::new(), repeat: None, cursor: Cursor::Arrow, pointer: (0.5, 0.5), pointer_drawn: false,
             pointer_at: now, pointer_hidden: false, pointer_left: true, clicked: None, last_turn: now, fps: (now, 0, 0), repeated: 0, shown: 0, memory_at: now, items: 0, new_volume: None,
         };

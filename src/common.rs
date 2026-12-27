@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 /// What went wrong: a code that never changes, for a launcher, and a text in English.
 #[derive(Debug, Clone, PartialEq)]
@@ -47,6 +47,11 @@ pub fn start_log() {
 
 /// Tells of a problem: in English on stderr, and as JSON on stdout. The exit status is 1.
 pub fn fail(problem: &Problem) -> i32 {
+    // (once: the thread that ends the program by force can come after the main one, which hangs as it exits)
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    if TOLD.swap(true, Relaxed) {
+        return 1;
+    }
     eprintln!("ruffle-pogue: {}", problem.message);
     if LOG.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
         log(format!("error {}: {}", problem.code, problem.message));

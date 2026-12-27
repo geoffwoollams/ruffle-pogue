@@ -24,6 +24,7 @@ mod saves;
 mod script;
 mod settings;
 mod shockwave;
+mod watch;
 mod window;
 mod wire;
 

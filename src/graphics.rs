@@ -3,6 +3,7 @@
 use ruffle_render_wgpu::backend::{create_wgpu_instance, request_adapter_and_device};
 use ruffle_render_wgpu::descriptors::Descriptors;
 use ruffle_render_wgpu::target::{RenderTarget, RenderTargetFrame};
+use std::cell::Cell;
 use std::sync::{Arc, Mutex, mpsc};
 
 use crate::movie::Kind;
@@ -50,6 +51,8 @@ pub struct Target {
     texture: wgpu::Texture,
     buffer: wgpu::Buffer,
     row: u32,
+    /// The last picture came out of the card
+    whole: Cell<bool>,
     out: Arc<Mutex<Shared>>,
 }
 
@@ -94,7 +97,7 @@ impl Target {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        Self { texture, buffer, row, out }
+        Self { texture, buffer, row, whole: Cell::new(false), out }
     }
 
     /// Waits for the picture, and copies it out if it is another than the last
@@ -121,6 +124,7 @@ impl Target {
                     }
                 });
             }
+            self.whole.set(true);
         }
         self.buffer.unmap();
     }
@@ -154,8 +158,13 @@ impl RenderTarget for Target {
             },
             self.texture.size(),
         );
+        self.whole.set(false);
         let index = queue.submit(commands.into_iter().chain([encoder.finish()]));
         self.hand_over(device, index.clone());
         index
+    }
+    fn repeat(&self) -> bool {
+        // (it is counted as drawn)
+        self.whole.get() && self.out.lock().unwrap().same(self.texture.width(), self.texture.height(), |_| true)
     }
 }
