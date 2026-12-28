@@ -1268,11 +1268,8 @@ SDL_GPUTexture *SDL_CreateGPUTexture(
             failed = true;
         }
         if (createinfo->sample_count > SDL_GPU_SAMPLECOUNT_1 &&
-            (createinfo->usage & (SDL_GPU_TEXTUREUSAGE_SAMPLER |
-                                  SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ |
-                                  SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ |
-                                  SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE))) {
-            SDL_assert_release(!"For multisample textures: usage cannot contain SAMPLER or STORAGE flags");
+            (createinfo->usage & SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE)) {
+            SDL_assert_release(!"For multisample textures: usage cannot contain COMPUTE_STORAGE_WRITE flag");
             failed = true;
         }
         if (IsDepthFormat(createinfo->format) && (createinfo->usage & ~(SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER))) {
@@ -1391,6 +1388,11 @@ SDL_GPUBuffer *SDL_CreateGPUBuffer(
         }
     }
 
+    if (createinfo->size < 4) {
+        SDL_SetError("Cannot create a buffer with size less than 4 bytes");
+        return NULL;
+    }
+
     const char *debugName = SDL_GetStringProperty(createinfo->props, SDL_PROP_GPU_BUFFER_CREATE_NAME_STRING, NULL);
 
     return device->CreateBuffer(
@@ -1416,6 +1418,15 @@ SDL_GPUTransferBuffer *SDL_CreateGPUTransferBuffer(
             createinfo->usage != SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD) {
             SDL_assert_release(!"Invalid transfer buffer usage!");
         }
+
+        if (createinfo->size < 4) {
+            SDL_assert_release(!"Cannot create a transfer buffer with size less than 4 bytes!");
+        }
+    }
+
+    if (createinfo->size < 4) {
+        SDL_SetError("Cannot create a transfer buffer with size less than 4 bytes");
+        return NULL;
     }
 
     const char *debugName = SDL_GetStringProperty(createinfo->props, SDL_PROP_GPU_TRANSFERBUFFER_CREATE_NAME_STRING, NULL);
@@ -1856,6 +1867,7 @@ SDL_GPURenderPass *SDL_BeginGPURenderPass(
 
         if (depth_stencil_target_info != NULL) {
             TextureCommonHeader *textureHeader = (TextureCommonHeader *)depth_stencil_target_info->texture;
+
             if (!(textureHeader->info.usage & SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)) {
                 SDL_assert_release(!"Depth target must have been created with the DEPTH_STENCIL_TARGET usage flag!");
                 return NULL;
@@ -1891,12 +1903,23 @@ SDL_GPURenderPass *SDL_BeginGPURenderPass(
 
     if (COMMAND_BUFFER_DEVICE->debug_mode) {
         commandBufferHeader->render_pass.in_progress = true;
+        commandBufferHeader->render_pass.max_viewport_width = SDL_MAX_UINT32;
+        commandBufferHeader->render_pass.max_viewport_height = SDL_MAX_UINT32;
+
         for (Uint32 i = 0; i < num_color_targets; i += 1) {
             commandBufferHeader->render_pass.color_targets[i] = color_target_infos[i].texture;
+
+            TextureCommonHeader *textureHeader = (TextureCommonHeader *)color_target_infos[i].texture;
+            commandBufferHeader->render_pass.max_viewport_width = SDL_min(commandBufferHeader->render_pass.max_viewport_width, textureHeader->info.width);
+            commandBufferHeader->render_pass.max_viewport_height = SDL_min(commandBufferHeader->render_pass.max_viewport_height, textureHeader->info.height);
         }
         commandBufferHeader->render_pass.num_color_targets = num_color_targets;
         if (depth_stencil_target_info != NULL) {
             commandBufferHeader->render_pass.depth_stencil_target = depth_stencil_target_info->texture;
+
+            TextureCommonHeader *textureHeader = (TextureCommonHeader *)depth_stencil_target_info->texture;
+            commandBufferHeader->render_pass.max_viewport_width = SDL_min(commandBufferHeader->render_pass.max_viewport_width, textureHeader->info.width);
+            commandBufferHeader->render_pass.max_viewport_height = SDL_min(commandBufferHeader->render_pass.max_viewport_height, textureHeader->info.height);
         } else {
             commandBufferHeader->render_pass.depth_stencil_target = NULL;
         }
@@ -1943,6 +1966,13 @@ void SDL_SetGPUViewport(
 
     if (RENDERPASS_DEVICE->debug_mode) {
         CHECK_RENDERPASS
+
+        RenderPass *pass = (RenderPass *)render_pass;
+        if (((viewport->x + viewport->w) > pass->max_viewport_width) ||
+            ((viewport->y + viewport->h) > pass->max_viewport_height)) {
+            SDL_assert_release(!"Viewport size exceeds current render target dimensions");
+            return;
+        }
     }
 
     RENDERPASS_DEVICE->SetViewport(
@@ -1965,6 +1995,13 @@ void SDL_SetGPUScissor(
 
     if (RENDERPASS_DEVICE->debug_mode) {
         CHECK_RENDERPASS
+
+        RenderPass *pass = (RenderPass *)render_pass;
+        if (((Uint32) (scissor->x + scissor->w) > pass->max_viewport_width) ||
+            ((Uint32) (scissor->y + scissor->h) > pass->max_viewport_height)) {
+            SDL_assert_release(!"Scissor rectangle size exceeds current render target dimensions");
+            return;
+        }
     }
 
     RENDERPASS_DEVICE->SetScissor(
@@ -2020,6 +2057,10 @@ void SDL_BindGPUVertexBuffers(
     }
     if (bindings == NULL && num_bindings > 0) {
         SDL_InvalidParamError("bindings");
+        return;
+    }
+    CHECK_PARAM(first_binding + num_bindings > MAX_VERTEX_BUFFERS) {
+        SDL_SetError("first_binding + num_bindings exceeds MAX_VERTEX_BUFFERS");
         return;
     }
 
@@ -2083,11 +2124,23 @@ void SDL_BindGPUVertexSamplers(
         if (!((CommandBufferCommonHeader *)RENDERPASS_COMMAND_BUFFER)->ignore_render_pass_texture_validation)
         {
             CHECK_SAMPLER_TEXTURES
+
+            for (Uint32 i = 0; i < num_bindings; i += 1) {
+                TextureCommonHeader *texture_header = (TextureCommonHeader *)texture_sampler_bindings[i].texture;
+                if (texture_header->info.sample_count > SDL_GPU_SAMPLECOUNT_1)
+                {
+                    SDL_assert_release(!"Multisample textures cannot be bound as samplers!");
+                }
+            }
         }
 
         for (Uint32 i = 0; i < num_bindings; i += 1) {
             ((RenderPass *)render_pass)->vertex_sampler_bound[first_slot + i] = true;
         }
+    }
+
+    if (num_bindings == 0) {
+        return;
     }
 
     RENDERPASS_DEVICE->BindVertexSamplers(
@@ -2193,8 +2246,20 @@ void SDL_BindGPUFragmentSamplers(
         }
 
         for (Uint32 i = 0; i < num_bindings; i += 1) {
+            TextureCommonHeader *texture_header = (TextureCommonHeader *)texture_sampler_bindings[i].texture;
+            if (texture_header->info.sample_count > SDL_GPU_SAMPLECOUNT_1)
+            {
+                SDL_assert_release(!"Multisample textures cannot be bound as samplers!");
+            }
+        }
+
+        for (Uint32 i = 0; i < num_bindings; i += 1) {
             ((RenderPass *)render_pass)->fragment_sampler_bound[first_slot + i] = true;
         }
+    }
+
+    if (num_bindings == 0) {
+        return;
     }
 
     RENDERPASS_DEVICE->BindFragmentSamplers(
@@ -2548,6 +2613,14 @@ void SDL_BindGPUComputeSamplers(
 
     if (COMPUTEPASS_DEVICE->debug_mode) {
         CHECK_COMPUTEPASS
+
+        for (Uint32 i = 0; i < num_bindings; i += 1) {
+            TextureCommonHeader *texture_header = (TextureCommonHeader *)texture_sampler_bindings[i].texture;
+            if (texture_header->info.sample_count > SDL_GPU_SAMPLECOUNT_1)
+            {
+                SDL_assert_release(!"Multisample textures cannot be bound as samplers!");
+            }
+        }
 
         for (Uint32 i = 0; i < num_bindings; i += 1) {
             ((ComputePass *)compute_pass)->sampler_bound[first_slot + i] = true;
@@ -3463,6 +3536,13 @@ bool SDL_WaitForGPUFences(
     CHECK_PARAM(fences == NULL) {
         SDL_InvalidParamError("fences");
         return false;
+    }
+
+    for (Uint32 i = 0; i < num_fences; ++i) {
+        CHECK_PARAM(fences[i] == NULL) {
+            SDL_InvalidParamError("fences");
+            return false;
+        }
     }
 
     return device->WaitForFences(

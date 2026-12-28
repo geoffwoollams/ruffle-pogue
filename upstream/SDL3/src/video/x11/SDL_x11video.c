@@ -52,9 +52,21 @@ static void X11_VideoQuit(SDL_VideoDevice *_this);
 
 // X11 driver bootstrap functions
 
+static int X11_IgnoreAllErrors(Display *d, XErrorEvent *e)
+{
+    return 0;
+}
+
 static void X11_DeleteDevice(SDL_VideoDevice *device)
 {
     SDL_VideoData *data = device->internal;
+
+    // We ran into a really broken X11+Mesa+remoteGLX that triggers an X11 error on
+    //  shutdown. Doesn't hurt to catch, and ignore, the error here. It probably leaks in
+    //  Xlib, but it's better than crashing in Xlib! Normal X11 setups don't ever trigger
+    //  an error here, so this is purely defensive.
+    int (*prev_handler)(Display *, XErrorEvent *) = X11_XSetErrorHandler(X11_IgnoreAllErrors);
+
     if (device->vulkan_config.loader_handle) {
         device->Vulkan_UnloadLibrary(device);
     }
@@ -64,6 +76,8 @@ static void X11_DeleteDevice(SDL_VideoDevice *device)
     if (data->request_display) {
         X11_XCloseDisplay(data->request_display);
     }
+    X11_XSetErrorHandler(prev_handler);
+
     SDL_free(data->windowlist);
     SDL_free(device->internal);
     SDL_free(device);
@@ -367,9 +381,9 @@ static bool X11_VideoInit(SDL_VideoDevice *_this)
 #define GET_ATOM(X) data->atoms.X = X11_XInternAtom(data->display, #X, False)
     GET_ATOM(WM_PROTOCOLS);
     GET_ATOM(WM_DELETE_WINDOW);
-    GET_ATOM(WM_TAKE_FOCUS);
     GET_ATOM(WM_NAME);
     GET_ATOM(WM_TRANSIENT_FOR);
+    GET_ATOM(WM_STATE);
     GET_ATOM(_NET_WM_STATE);
     GET_ATOM(_NET_WM_STATE_HIDDEN);
     GET_ATOM(_NET_WM_STATE_FOCUSED);
@@ -472,12 +486,6 @@ void X11_VideoQuit(SDL_VideoDevice *_this)
     if (data->xsettings_window) {
         X11_XDestroyWindow(data->display, data->xsettings_window);
     }
-
-#ifdef X_HAVE_UTF8_STRING
-    if (data->im) {
-        X11_XCloseIM(data->im);
-    }
-#endif
 
     X11_QuitXinput2(_this);
     X11_QuitModes(_this);

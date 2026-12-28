@@ -2,7 +2,7 @@
 # commit. Under each is what was left out of it, in .gitignore's way of writing: what isn't built or isn't wanted here. .git* is left out of all of them, as
 # those files would steer this repository's git.
 # scripts/update-source.sh writes the folder from this file, and the commits here.
-ruffle https://github.com/ruffle-rs/ruffle.git a2040c9aea45a91f73cfef708bf5f8a9b74446a4
+ruffle https://github.com/ruffle-rs/ruffle.git 847959b008d947c791a9f645090d4783cc00ba11
     # the player itself, without the programs around it
     /*
     !/Cargo.toml
@@ -48,7 +48,7 @@ dirplayer https://github.com/igorlira/dirplayer-rs.git 68376fbb4494a6bbad4c70081
     # fonts inside a movie. scripts/update-source.sh also takes what reads and draws them out of cast_member.rs, xmedia.rs, w3d/primitives.rs,
     # font/mod.rs, and font.rs and text.rs in cast_member/
     /vm-rust/src/director/chunks/pfr1/
-SDL3 https://github.com/libsdl-org/SDL.git 147a8ee32dbf9ac02f3794964490687b6bbda1bc
+SDL3 https://github.com/libsdl-org/SDL.git 4efb4a0d95e8187a77f2574d197e6843e483c5bf
     /*.md
     !/README.md
     !/CREDITS.md

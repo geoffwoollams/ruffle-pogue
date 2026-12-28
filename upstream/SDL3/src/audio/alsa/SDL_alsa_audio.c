@@ -292,6 +292,7 @@ static void ALSA_guess_device_prefix(void)
                 }
             }
         }
+        ALSA_snd_device_name_free_hint(hints);
     }
 
     if (!ALSA_device_prefix) {
@@ -303,8 +304,9 @@ static void ALSA_guess_device_prefix(void)
 
 typedef struct ALSA_Device
 {
-    // the unicity key is the couple (id,recording)
+    // the unicity key is the triple (id,device_index,recording)
     char *id; // empty means canonical default
+    int device_index;
     char *name;
     bool recording;
     struct ALSA_Device *next;
@@ -312,6 +314,7 @@ typedef struct ALSA_Device
 
 static const ALSA_Device default_playback_handle = {
     "",
+    0,
     "default",
     false,
     NULL
@@ -319,6 +322,7 @@ static const ALSA_Device default_playback_handle = {
 
 static const ALSA_Device default_recording_handle = {
     "",
+    0,
     "default",
     true,
     NULL
@@ -349,7 +353,7 @@ static char *get_pcm_str(void *handle)
         }
         pcm_str = SDL_strdup(devname);
     } else {
-        SDL_asprintf(&pcm_str, "%sCARD=%s", ALSA_device_prefix, dev->id);
+        SDL_asprintf(&pcm_str, "%sCARD=%s,DEV=%d", ALSA_device_prefix, dev->id, dev->device_index);
     }
     return pcm_str;
 }
@@ -765,10 +769,12 @@ static int alsa_chmap_cfg_ordered_fixed_or_paired(struct ALSA_pcm_cfg_ctx *ctx)
             continue;
         }
 
-        for (unsigned int chan_idx = 0; ctx->sdl_chmap[chan_idx] == alsa_chmap[chan_idx]; chan_idx++) {
-            if (chan_idx == ctx->chans_n) {
-                return alsa_chmap_install(ctx, alsa_chmap);
-            }
+        unsigned int chan_idx = 0;
+        while ((chan_idx < ctx->chans_n) && (ctx->sdl_chmap[chan_idx] == alsa_chmap[chan_idx])) {
+            chan_idx++;
+        }
+        if (chan_idx == ctx->chans_n) {
+            return alsa_chmap_install(ctx, alsa_chmap);
         }
     }
     return CHMAP_NOT_FOUND;
@@ -1208,6 +1214,7 @@ static bool ALSA_OpenDevice(SDL_AudioDevice *device)
         ALSA_snd_pcm_nonblock(cfg_ctx.device->hidden->pcm, 0);
     }
 #endif
+    ALSA_snd_pcm_free_chmaps(cfg_ctx.chmap_queries);
     return true;  // We're ready to rock and roll. :-)
 
 err_cleanup_ctx:
@@ -1263,8 +1270,8 @@ static int hotplug_device_process(snd_ctl_t *ctl, snd_ctl_card_info_t *ctl_card_
         ALSA_Device *unseen_prev_adev = NULL;
         ALSA_Device *adev;
         for (adev = *unseen; adev; adev = adev->next) {
-            // the unicity key is the couple (id,recording)
-            if ((SDL_strcmp(adev->id, ALSA_snd_ctl_card_info_get_id(ctl_card_info)) == 0) && (adev->recording == recording)) {
+            // the unicity key is the triple (id,device_index,recording)
+            if ((SDL_strcmp(adev->id, ALSA_snd_ctl_card_info_get_id(ctl_card_info)) == 0) && (adev->device_index == dev_idx) && (adev->recording == recording)) {
                 // unchain from unseen
                 if (*unseen == adev) { // head
                     *unseen = adev->next;
@@ -1300,11 +1307,8 @@ static int hotplug_device_process(snd_ctl_t *ctl, snd_ctl_card_info_t *ctl_card_
                 return -1;
             }
 
-            if (direction == SND_PCM_STREAM_CAPTURE) {
-                adev->recording = true;
-            } else {
-                adev->recording = false;
-            }
+            adev->device_index = dev_idx;
+            adev->recording = (direction == SND_PCM_STREAM_CAPTURE);
 
             if (SDL_AddAudioDevice(recording, adev->name, NULL, adev) == NULL) {
                 SDL_small_free(pcm_info, isstack);
@@ -1567,6 +1571,7 @@ static void ALSA_DeinitializeStart(void)
     for (dev = hotplug_devices; dev; dev = next) {
         //SDL_LogInfo(SDL_LOG_CATEGORY_AUDIO, "ALSA: at shutdown, removing %s device '%s'", dev->recording ? "recording" : "playback", dev->name);
         next = dev->next;
+        SDL_free(dev->id);
         SDL_free(dev->name);
         SDL_free(dev);
     }

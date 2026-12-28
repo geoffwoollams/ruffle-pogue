@@ -1174,12 +1174,19 @@ pub fn copy_pixels_with_alpha_source<'gc>(
                 write.get_pixel32_raw(src_x as u32, src_y as u32)
             };
 
+            // `threshold` can store a lower alpha in opaque bitmaps.
+            let source_color = if source_transparency {
+                source_color
+            } else {
+                source_color.with_alpha(255)
+            };
+
             let mut dest_color = write.get_pixel32_raw(dest_x as u32, dest_y as u32);
 
             let alpha_x = src_x - src_min_x + alpha_point.0;
             let alpha_y = src_y - src_min_y + alpha_point.1;
 
-            let final_alpha = if alpha_transparency {
+            let intermediate_color = if alpha_transparency {
                 let a = if let Some(alpha_bitmap) = &alpha_bitmap {
                     if !alpha_bitmap.is_point_in_bounds(alpha_x, alpha_y) {
                         continue;
@@ -1196,32 +1203,21 @@ pub fn copy_pixels_with_alpha_source<'gc>(
                         .alpha()
                 };
 
-                if source_transparency {
-                    // A fully opaque alpha pixel leaves the source alpha untouched.
-                    if a == 255 {
-                        source_color.alpha()
-                    } else {
-                        ((a as u16 * source_color.alpha() as u16) >> 8) as u8
-                    }
+                // A fully opaque alpha pixel leaves the source color untouched.
+                if a == 255 {
+                    source_color
                 } else {
-                    a
+                    let scale = |c: u8| ((a as u16 * c as u16) >> 8) as u8;
+                    Color::rgba(
+                        scale(source_color.red()),
+                        scale(source_color.green()),
+                        scale(source_color.blue()),
+                        scale(source_color.alpha()),
+                    )
                 }
-            } else if source_transparency {
-                source_color.alpha()
             } else {
-                255
+                source_color
             };
-
-            // there could be a faster or more accurate way to do this,
-            // (without converting to floats and back, twice),
-            // but for now this should suffice
-            let a = source_color.alpha() as f64 / 255.0;
-            let r = (source_color.red() as f64 / a).round() as u8;
-            let g = (source_color.green() as f64 / a).round() as u8;
-            let b = (source_color.blue() as f64 / a).round() as u8;
-            let intermediate_color = Color::rgba(r, g, b, source_color.alpha())
-                .with_alpha(final_alpha)
-                .to_premultiplied_alpha(true);
 
             // there are some interesting conditions in the following
             // lines, these are a result of comparing the output in

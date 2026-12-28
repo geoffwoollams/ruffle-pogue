@@ -1,0 +1,11 @@
+--- a/src/video/wayland/SDL_waylandevents.c
++++ b/src/video/wayland/SDL_waylandevents.c
+@@ -2153,7 +2153,7 @@
+     }
+ 
+     // The spec says that data offers are no longer valid when keyboard focus is lost.
+-    if (seat->data_device->selection_offer) {
++    if (seat->data_device && seat->data_device->selection_offer) {
+         Wayland_data_offer_destroy(seat->data_device->selection_offer);
+         seat->data_device->selection_offer = NULL;
+         if (!seat->data_device->selection_source) {

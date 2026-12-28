@@ -78,6 +78,10 @@ typedef struct RenderPass
     bool fragment_sampler_bound[MAX_TEXTURE_SAMPLERS_PER_STAGE];
     bool fragment_storage_texture_bound[MAX_STORAGE_TEXTURES_PER_STAGE];
     bool fragment_storage_buffer_bound[MAX_STORAGE_BUFFERS_PER_STAGE];
+
+    // Store this for SDL_gpu.c's debug layer
+    Uint32 max_viewport_width;
+    Uint32 max_viewport_height;
 } RenderPass;
 
 typedef struct CommandBufferCommonHeader

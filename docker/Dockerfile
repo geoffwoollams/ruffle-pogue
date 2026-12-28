@@ -15,5 +15,5 @@ RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-to
 
 # The compiler for the ActionScript parts of ruffle/core, under the Apache License 2.0, from the same commit as upstream.txt's
 RUN apt-get update && apt-get install -y --no-install-recommends openjdk-17-jre-headless && rm -rf /var/lib/apt/lists/* \
- && curl -fsSL -o /opt/asc.jar https://raw.githubusercontent.com/ruffle-rs/ruffle/a2040c9aea45a91f73cfef708bf5f8a9b74446a4/tools/asc/asc.jar \
+ && curl -fsSL -o /opt/asc.jar https://raw.githubusercontent.com/ruffle-rs/ruffle/847959b008d947c791a9f645090d4783cc00ba11/tools/asc/asc.jar \
  && echo '4dc2aef13198cfa0692b2f2dda3cce10890277066d7c5aa2ac3e9c9f9a2c462e  /opt/asc.jar' | sha256sum -c && chmod a+r /opt/asc.jar
