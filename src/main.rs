@@ -48,6 +48,7 @@ const USAGE: &str = "ruffle-pogue runs Flash and Shockwave games.
       --windowed           starts in a window rather than full screen
       --set NAME=VALUE     a setting
   ruffle-pogue version
+  ruffle-pogue update                   gets the newest release and puts it in this one's place
 ";
 
 fn main() {
@@ -96,6 +97,8 @@ fn command(words: &[&OsStr]) -> Result<i32, Problem> {
     }
     match (command.to_str().unwrap_or_default(), &paths[..]) {
         ("version", []) => println!("{}", env!("RUFFLE_POGUE_VERSION")),
+        // Before anything of a game is read, and in this process: a player's can't start programs or write files
+        ("update", []) if words.len() == 1 => return Ok(pogue_update::update("ruffle-pogue", env!("RUFFLE_POGUE_VERSION"))),
         ("settings", []) => common::print(&settings::list()),
         ("controllers", []) => input::print()?,
         ("info", [path]) => common::print(&window::Look::begin(path)?.games()?.into()),

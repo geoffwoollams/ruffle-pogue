@@ -27,6 +27,9 @@ The menu (volume, screenshot, quit, and what the game itself adds to it) opens w
 out of full screen. The other commands, and the keys on a controller, are in [Using it without Pogue](https://github.com/geoffwoollams/ruffle-pogue/wiki/Using-it-without-Pogue), all the settings in
 [Settings](https://github.com/geoffwoollams/ruffle-pogue/wiki/Settings), and help in [Troubleshooting](https://github.com/geoffwoollams/ruffle-pogue/wiki/Troubleshooting).
 
+`ruffle-pogue update` gets the newest release and puts it in place of this one; saves and settings stay. Pogue updates
+the copy it has by itself.
+
 ## Compared to Ruffle and DirPlayer
 
 - No browser: a game opens in a window of its own, and the program ends when the game does.

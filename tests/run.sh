@@ -92,6 +92,9 @@ looks() {
     done
     info bomb.swf 'd["error"]["code"]' damaged
     "$program" saves "$game" > "$work/saves.json"; [[ $(json "$work/saves.json" 'd["saves"][0], d["shared"]') = "('saves/SWF-"*"', False)" ]] && ok || bad "saves"
+    "$program" update now 2> /dev/null; [ $? = 2 ] && ok || bad "update takes nothing else"
+    mkdir -p "$work/pogue/a/runtime"; cp "$program" "$work/pogue/a/runtime/ruffle-pogue"
+    got=$("$work/pogue/a/runtime/ruffle-pogue" update 2>&1); [ "$? $got" = "1 ruffle-pogue: this one belongs to Pogue, which updates it" ] && ok || bad "update of Pogue's own copy: $got"
     "$program" settings > "$work/settings.json"; [ "$(json "$work/settings.json" 'len(d) > 20')" = True ] && ok || bad "settings"
     "$program" controllers > "$work/controllers.json"; [ "$(json "$work/controllers.json" 'd')" = "[]" ] && ok || bad "controllers"
     "$program" > /dev/null 2>&1; [ $? = 2 ] && ok || bad "no arguments"

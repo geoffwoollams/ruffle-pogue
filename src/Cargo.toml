@@ -22,6 +22,7 @@ web-sys = { path = "stand-ins/web-sys" }
 glow = "0.17"
 khronos-egl = { version = "6", features = ["dynamic"] }
 pogue-overlay = { path = "../upstream/pogue-overlay/core" }
+pogue-update = { path = "../upstream/pogue-overlay/update" }
 wgpu = { version = "30.0.2", default-features = false, features = ["vulkan", "gles", "wgsl", "std"] }
 sdl3-sys = { version = "0.7.4", default-features = false, features = ["no-link"] }
 futures = "0.3.32"
