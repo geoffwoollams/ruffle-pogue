@@ -13,6 +13,8 @@ fn main() {
     println!("cargo::rustc-env=RUFFLE_POGUE_VERSION={}", env::var("RUFFLE_POGUE_VERSION").unwrap_or_else(|_| "0.0.0".into()));
     let overlay = top.join("upstream/pogue-overlay");
     let helper = overlay.join("sdl3/pogue_overlay_sdl3.c");
+    let controllers = overlay.join("controllers/pogue_controllers.c");
     println!("cargo::rerun-if-changed={}", helper.display());
-    cc::Build::new().file(helper).include(overlay.join("include")).include(overlay.join("sdl3")).include(sdl.join("include")).opt_level(2).compile("pogue_overlay_sdl3");
+    println!("cargo::rerun-if-changed={}", controllers.display());
+    cc::Build::new().file(helper).file(controllers).include(overlay.join("include")).include(overlay.join("controllers")).include(overlay.join("sdl3")).include(sdl.join("include")).opt_level(2).compile("pogue_overlay_sdl3");
 }

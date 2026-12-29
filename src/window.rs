@@ -1174,6 +1174,7 @@ pub fn play(launch: Launch) -> Result<(), Problem> {
             }
         }
         let helper = pogue_overlay_sdl3_attach(overlay, window);
+        launch.input.share(helper);
         pogue_overlay_sdl3_update(helper);
 
         let (mut x, mut y, mut w, mut h) = (0, 0, 0, 0);

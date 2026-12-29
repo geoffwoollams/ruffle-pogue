@@ -422,10 +422,20 @@ stuck() { # its window can be closed, and it can be told to end, while the graph
         [ "$(cat "$work"/stuck-$each/data/saves/DCR-*/key.sol)" = a ] && ok || bad "stuck-$each: a save is lost"
     done
 }
+players() { # several copies side by side: each made-up controller (pads.c) is for one of them
+    cc -shared -fPIC -O1 tests/pads.c -o "$work/pads.so" || { bad "tests/pads.c doesn't compile"; return; }
+    mkdir "$work/players"
+    SCREEN=1920x1080 timeout -k 5 $((300 * slower)) tests/hidden-desktop.sh x11 \
+        python3 -I tests/players.py "$program" "$game" "$work/players" "$work/pads.so" > "$work/players.log" 2>&1
+    grep -v '^[0-9]* [0-9]*$' "$work/players.log"
+    local right wrong; read -r right wrong <<< "$(grep '^[0-9]* [0-9]*$' "$work/players.log" || echo "0 1")"
+    for ((i = 0; i < right; i++)); do ok; done
+    for ((i = 0; i < wrong; i++)); do echo bad >> "$count"; done
+}
 within() { on_x11 part.py part; }
 unseen() { on_x11 unseen.py unseen; }
 part 1 looks; part 2 plays; part 3 sizes; part 4 harms; part 5 fills; part 6 floods; part 7 wrongs; part 8 escapes; part 9 shockwave
-part 0 within; part 10 late; part 11 stills; part 12 rests; part 13 calm; part 14 silent; part 15 unseen; part 16 slow; part 17 stuck
+part 0 within; part 10 late; part 11 stills; part 12 rests; part 13 calm; part 14 silent; part 15 unseen; part 16 slow; part 17 stuck; part 18 players
 wait
 count=$work/all.count
 for log in "$work"/{?,1?}.log; do

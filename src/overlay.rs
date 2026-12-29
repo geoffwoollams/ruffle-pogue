@@ -98,6 +98,7 @@ unsafe extern "C" {
 
     pub fn pogue_overlay_sdl3_window_flags(overlay: *mut Overlay) -> u64;
     pub fn pogue_overlay_sdl3_attach(overlay: *mut Overlay, window: *mut SDL_Window) -> *mut Helper;
+    pub fn pogue_overlay_sdl3_give(helper: *mut Helper, ids: *const *const c_char, count: i32);
     pub fn pogue_overlay_sdl3_detach(helper: *mut Helper);
     pub fn pogue_overlay_sdl3_event(helper: *mut Helper, event: *const SDL_Event) -> bool;
     pub fn pogue_overlay_sdl3_update(helper: *mut Helper);

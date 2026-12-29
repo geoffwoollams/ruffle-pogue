@@ -6,6 +6,7 @@ use std::ffi::{CStr, CString, c_char};
 use std::path::{Path, PathBuf};
 
 use crate::common::{Problem, log, problem};
+use crate::overlay::{Helper, pogue_overlay_sdl3_give};
 use crate::settings::{self, BUTTONS, Press};
 
 pub fn text(at: *const c_char) -> String {
@@ -255,6 +256,15 @@ impl Input {
         // The window of another copy may be the one in front
         if self.names.only {
             unsafe { SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, c"1".as_ptr(), SDL_HINT_OVERRIDE) };
+        }
+    }
+
+    /// After that, and before SDL looks for controllers. The helper has SDL keep to those that are this copy's now
+    pub fn share(&self, helper: *mut Helper) {
+        if self.names.only {
+            let ids: Vec<CString> = self.players.keys().map(|id| c(id)).collect();
+            let at: Vec<*const c_char> = ids.iter().map(|id| id.as_ptr()).collect();
+            unsafe { pogue_overlay_sdl3_give(helper, at.as_ptr(), at.len() as i32) };
         }
     }
 
