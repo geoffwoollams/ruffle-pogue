@@ -12,8 +12,13 @@
  * one with other files in it is left as it is, as are Pogue's own copy, one from the system's packages, and one that is running.
  * What came with it is what has the time 0, as everything in a release has; or what `list` names.
  *
+ * If the release's SHA256SUMS names small files with what changed since the one before it (NAME-x86_64.from-TAG.delta), and has the
+ * checksum of what is in the .tar.xz (#contents SHA256-OF-THE-FILE SHA256-OF-ITS-CONTENTS), the new one is made with those from the
+ * files that are here. All of it is downloaded if that can't be done.
+ *
  * It needs curl or wget, tar, xz and sha256sum on the computer, which know its certificates and proxies. Messages are English, on
- * stderr. Linux only. LGPL-3.0-or-later. */
+ * stderr. Linux only.
+ * pogue_update.c includes zstddeclib.c, which has to be beside it and isn't compiled by itself. LGPL-3.0-or-later. */
 #ifndef POGUE_UPDATE_H
 #define POGUE_UPDATE_H
 

@@ -1,6 +1,9 @@
 /* LGPL-3.0-or-later. Beside the program's folder FOLDER, all of this is in .FOLDER.update, which is gone at the end:
  *     lock      held for as long as an update is at work
- *     archive   the download
+ *     sums      the release's checksums
+ *     delta     a download of what changed between two releases
+ *     archive   the download of all of it, or what was made with a delta: then it is unpacked by xz already
+ *     before    the one made with the delta before, while the next is made
  *     new       what was in it, and then the old release, until it is deleted
  * What an update that was ended by force leaves of it, the next one deletes. */
 #define _GNU_SOURCE
@@ -28,6 +31,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "zstddeclib.c"
+
 #if defined(__aarch64__)
 #define ARCH "aarch64"
 #else
@@ -42,13 +47,25 @@
 #define URL 8192                /* GitHub's addresses of files are long: they are signed */
 #define TAG 64
 
+/* (what a delta may ask for) */
+#define PATIENCE 10             /* seconds for all questions about them, and for one that sends nothing more */
+#define STEPS 8
+#define NEW_BYTES (64L << 20)   /* in a piece, */
+#define OLD_BYTES (192L << 20)  /* those it is made with, */
+#define TABLE (64L << 20)       /* and the list of the pieces */
+#define CONTENTS (4 * LARGEST)  /* a release, unpacked by xz */
+
 typedef struct Work {
     const char *name;
+    char *quiet;                /* what goes wrong goes here (WHY bytes), and isn't said; or null */
     char folder[PATH_MAX];      /* the program's */
     char parent[PATH_MAX];
     char beside[PATH_MAX];      /* .FOLDER.update */
     int lock;
+    long before;                /* the milliseconds() when questions have to be answered by; or 0 */
 } Work;
+
+#define WHY 512
 
 static volatile sig_atomic_t told_to_stop;
 
@@ -62,11 +79,22 @@ __attribute__((format(printf, 2, 3))) static void say(const Work *w, const char 
 {
     va_list args;
     va_start(args, format);
-    fprintf(stderr, "%s: ", w->name);
-    vfprintf(stderr, format, args);
-    fputc('\n', stderr);
+    if (w->quiet) vsnprintf(w->quiet, WHY, format, args);
+    else {
+        fprintf(stderr, "%s: ", w->name);
+        vfprintf(stderr, format, args);
+        fputc('\n', stderr);
+    }
     va_end(args);
 }
+static long milliseconds(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000L + t.tv_nsec / 1000000;
+}
+static bool is_late(const Work *w) { return w->before && milliseconds() >= w->before; }
+
 /* (an expression: false, once it is said) */
 #define FAIL(...) (say(__VA_ARGS__), false)
 
@@ -124,10 +152,27 @@ typedef struct Run {
     bool errors;        /* and this is what it writes to stderr, */
     bool quiet;         /* or that is thrown away */
     rlim_t largest;     /* a file it writes */
-    int seconds;        /* it is ended then */
+    int seconds;        /* it is ended then, */
+    long before;        /* or at this one of milliseconds() */
+    const char *file;   /* or when this file hasn't grown for PATIENCE */
+    long whole;         /* the terminal shows how much there is of its so many bytes; or 0 */
+    const char *name;
 } Run;
 
-/* Its exit status; -1 if it was ended, or couldn't start. */
+/* Whether the file still grows. */
+static bool grows(const Run *r, long *size, long *since)
+{
+    struct stat s;
+    long now = stat(r->file, &s) ? 0 : (long)s.st_size;
+    if (now != *size) {
+        if (r->whole > 0) fprintf(stderr, "\r%s: %ld%%", r->name, now * 100 / r->whole);
+        *size = now, *since = milliseconds();
+    }
+    return milliseconds() - *since < PATIENCE * 1000;
+}
+
+/* Its exit status; -1 if it was told to stop, or couldn't start; TOO_LONG. */
+#define TOO_LONG -2
 static int run(char *const argv[], Run r)
 {
     int pipes[2] = {-1, -1}, status;
@@ -158,10 +203,12 @@ static int run(char *const argv[], Run r)
         return -1;
     }
     size_t length = 0;
-    bool reading = r.said, ended = false;
+    long size = 0, since = milliseconds();
+    bool reading = r.said, ended = false, late = false;
     time_t until = time(NULL) + r.seconds;
     while (true) {
-        if (!ended && (told_to_stop || (r.seconds && time(NULL) > until))) {
+        late = late || (r.seconds && time(NULL) > until) || (r.before && milliseconds() >= r.before) || (r.file && !grows(&r, &size, &since));
+        if (!ended && (told_to_stop || late)) {
             kill(child, told_to_stop ? SIGTERM : SIGKILL);
             ended = true;
         }
@@ -189,7 +236,9 @@ static int run(char *const argv[], Run r)
         nanosleep(&(struct timespec){0, 20000000}, NULL);
     }
     if (r.said) close(pipes[0]);
-    return status != -1 && !ended && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    if (r.file && r.whole > 0) fputs("\r\033[K", stderr);
+    if (ended) return told_to_stop ? -1 : TOO_LONG;
+    return status != -1 && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 #define RUN(options, ...) run((char *[]){__VA_ARGS__, NULL}, (Run){options})
 #define WITH(...) __VA_ARGS__
@@ -207,28 +256,60 @@ static bool is_githubs(const char *url)
     return (length == 10 && !memcmp(host, "github.com", 10)) || (length >= sizeof files && !memcmp(host + length - (sizeof files - 1), files, sizeof files - 1));
 }
 
-/* One answer: its status and where it leads, if it does. What comes with it is in the file `to`. */
+/* One answer to a question about a file (HEAD): its status, where it leads, and the file's size, or -1. */
+static int ask_size(const Work *w, const char *url, char *leads, long *length)
+{
+    int code = 0;
+    char said[65536];
+    bool curl = have("curl");
+    int status = curl ?
+        RUN(WITH(.said = said, .size = sizeof said, .quiet = w->quiet, .before = w->before), "curl", "-q", "-sS", "-I", "--proto", "=https", "--max-redirs", "0", "--connect-timeout", "20", "--max-time", "60",
+            "--", (char *)url) :
+        RUN(WITH(.said = said, .size = sizeof said, .errors = true, .before = w->before), "wget", "--no-config", "--no-hsts", "-nv", "-S", "--spider", "--max-redirect=0", "--timeout=60", "--tries=2",
+            "--", (char *)url);
+    leads[0] = 0;
+    *length = -1;
+    /* (a proxy's answer may come first: the last one counts) */
+    for (char *line = said, *next; line; line = next) {
+        if ((next = strchr(line, '\n'))) *next++ = 0;
+        line += strspn(line, " ");
+        if (!strncmp(line, "HTTP/", 5)) code = 0, sscanf(line, "%*s %d", &code), leads[0] = 0, *length = -1;
+        else if (!strncasecmp(line, "Location: ", 10)) sscanf(line + 10, "%8191s", leads);
+        else if (!strncasecmp(line, "Content-Length: ", 16) && sscanf(line + 16, "%18ld", length) != 1) *length = -1;
+    }
+    if (code && (status == 0 || (!curl && status == 8))) return code;
+    say(w, status == TOO_LONG ? "GitHub doesn't answer" : "GitHub can't be reached");
+    return 0;
+}
+
+/* One answer: its status and where it leads, if it does. What comes with it is in the file `to`. What there is another way for
+ * (quiet) is given up early, and what the other program says of it isn't shown. */
 static int ask(const Work *w, const char *url, const char *to, long largest, bool shown, char *leads)
 {
     int code = 0;
     char size[24], said[65536];     /* (wget says all of the answer's head) */
     snprintf(size, sizeof size, "%ld", largest);
+    Run how = {.said = said, .size = sizeof said, .largest = (rlim_t)largest, .quiet = w->quiet, .before = w->before, .seconds = w->quiet || largest > 1 << 20 ? 0 : 60};
+    if (w->quiet) how.file = to, how.whole = shown ? largest : 0, how.name = w->name, shown = false;
     leads[0] = 0;
     /* (some versions of curl can't try again with /dev/null) */
     /* (-q and --no-config: what the player set for other downloads doesn't count here) */
     if (have("curl")) {
-        int status = RUN(WITH(.said = said, .size = sizeof said, .largest = (rlim_t)largest), "curl", "-q", shown ? "--progress-bar" : "-sS", "--proto", "=https",
-            "--max-redirs", "0", "--connect-timeout", "20", "--speed-limit", "100", "--speed-time", "60", "--retry", strcmp(to, "/dev/null") ? "3" : "0", "--retry-max-time", "60",
-            "--max-filesize", size, "-o", (char *)to, "-w", "%{http_code} %{redirect_url}", "--", (char *)url);
+        int status = run((char *[]){"curl", "-q", shown ? "--progress-bar" : "-sS", "--proto", "=https",
+            "--max-redirs", "0", "--connect-timeout", "20", "--speed-limit", w->quiet ? "0" : "100", "--speed-time", "60",
+            "--retry", !w->quiet && strcmp(to, "/dev/null") ? "3" : "0", "--retry-max-time", "60", "--no-buffer",
+            "--max-filesize", size, "-o", (char *)to, "-w", "%{http_code} %{redirect_url}", "--", (char *)url, NULL}, how);
         if (status == 0 && sscanf(said, "%d %8191s", &code, leads) >= 1) return code;
         struct stat s;
         if (status == 63 || (status == 23 && !stat(to, &s) && s.st_size >= largest)) say(w, "what GitHub sends is too large to be a release");
         else if (status == 23) say(w, "the download can't be written to %s: is the disk full?", w->parent);
+        else if (status == TOO_LONG) say(w, "GitHub doesn't answer: try again later");
         else if (!told_to_stop) say(w, "GitHub can't be reached: try again later");
         return 0;
     }
-    int status = RUN(WITH(.said = said, .size = sizeof said, .errors = true, .largest = (rlim_t)largest), "wget", "--no-config", "--no-hsts", "-nv", "-S",
-        "--max-redirect=0", "--timeout=60", "--tries=3", "-O", (char *)to, "--", (char *)url);
+    how.errors = true;
+    int status = run((char *[]){"wget", "--no-config", "--no-hsts", "-nv", "-S",
+        "--max-redirect=0", "--timeout=60", w->quiet ? "--tries=1" : "--tries=3", "-O", (char *)to, "--", (char *)url, NULL}, how);
     for (char *line = said, *next; line; line = next) {
         if ((next = strchr(line, '\n'))) *next++ = 0;
         line += strspn(line, " ");
@@ -238,20 +319,21 @@ static int ask(const Work *w, const char *url, const char *to, long largest, boo
     /* (8: the server's answer wasn't the file) */
     if (code && (status == 0 || status == 8)) return code;
     if (status == 3) say(w, "the download can't be written to %s: is the disk full?", w->parent);
+    else if (status == TOO_LONG) say(w, "GitHub doesn't answer: try again later");
     else if (!told_to_stop) say(w, "GitHub can't be reached: try again later");
     return 0;
 }
 
-/* Follows an address to a file, or, with `tag`, to the release it leads to. */
-static bool fetch(const Work *w, const char *from, const char *to, long largest, bool shown, char *tag)
+/* Follows an address to a file, or, with `tag`, to the release it leads to; or, without `to`, asks for the file's size only. */
+static bool fetch(const Work *w, const char *from, const char *to, long largest, bool shown, char *tag, long *size)
 {
     char url[URL], leads[URL];
     put(url, sizeof url, "%s", from);
     for (int i = 0; i < 6; i++) {
         /* (the first address only leads on) */
-        int code = ask(w, url, to, largest, shown && i, leads);
+        int code = to ? ask(w, url, to, largest, shown && i, leads) : ask_size(w, url, leads, size);
         if (!code) return false;
-        if (code == 200 && !tag) return true;
+        if (code == 200 && !tag) return to || *size > 0 || FAIL(w, "GitHub doesn't say how large it is: %s", from);
         if (code == 429 || code == 403) return FAIL(w, "GitHub has had too many questions from this network: try again later");
         if (code == 404) return FAIL(w, "GitHub doesn't have it: %s", from);
         if (code < 300 || code > 399 || !leads[0]) return FAIL(w, "GitHub can't give it now (%d): try again later", code);
@@ -279,6 +361,13 @@ static bool checksum(const char *list, const char *file, char sum[65])
     return found;
 }
 
+/* Whether the file's checksum is that one. */
+static bool has_sum(const char *file, const char sum[65])
+{
+    char said[256];
+    return !RUN(WITH(.in = file, .said = said, .size = sizeof said), "sha256sum") && !strncmp(said, sum, 64) && said[64] == ' ';
+}
+
 /* ---- files */
 
 static int delete_one(const char *path, const struct stat *s, int kind, struct FTW *at)
@@ -293,6 +382,18 @@ static bool delete_all(const char *path)
     struct stat s;
     nftw(path, delete_one, 16, FTW_DEPTH | FTW_PHYS);
     return lstat(path, &s) != 0;
+}
+
+/* What is downloaded, or made, unpacked in the folder `new`. */
+static bool unpack(const Work *w, const char *archive, const char *new, const char *tag, bool packed)
+{
+    if (mkdir(new, 0755)) return FAIL(w, "%s can't be made: %s", new, strerror(errno));
+    /* (tar itself keeps to the folder: paths and links that lead out are an error, or are made to stay inside.
+     * --force-local: a colon in a path is no other computer) */
+    if (RUN(WITH(.largest = CONTENTS, .quiet = w->quiet), "tar", "--force-local", "--no-same-owner", "-C", (char *)new, packed ? "-xJf" : "-xf", (char *)archive))
+        return told_to_stop ? false : FAIL(w, "%s can't be unpacked in %s, so nothing was changed: is the disk full?", tag, w->parent);
+    unlink(archive);
+    return true;
 }
 
 /* Whether a link in a folder `depth` below the release's leads out of that. */
@@ -428,6 +529,365 @@ static bool is_packaged(const char *folder)
     return false;
 }
 
+/* ---- what changed since a release: NAME-ARCH.from-TAG.delta
+ * Whole numbers are decimal text:
+ *     pogue-delta 1
+ *     from TAG
+ *     to TAG
+ *     old SIZE SHA256          of the release before, unpacked by xz: "the old one"
+ *     new SIZE SHA256
+ *     table SIZE PACKED        and an empty line
+ * Then the table, as a zstd frame of PACKED bytes, and then the pieces' frames. The table has a line for each piece of the new one:
+ *     d NEW PACKED                         a frame of PACKED bytes, which gives NEW
+ *     c NEW OFFSET PATH                    NEW bytes of the old one
+ *     p NEW PACKED OFFSET LENGTH PATH      a frame made with LENGTH bytes of the old one as its prefix
+ * PATH is where these are in the program's folder: AT NAME, AT the offset in the file NAME; or "-" if they are only in the old one. */
+
+#define SUMS "SHA256SUMS"
+
+typedef struct Step {
+    char from[TAG], to[TAG], sum[65];
+    long size;
+} Step;
+
+typedef struct Delta {
+    int file, folder;           /* the delta, and the program's folder; */
+    int before;                 /* or the old one, if it was made here, or -1 */
+    long size;                  /* of the file */
+    long old, new;              /* the sizes of both, */
+    char old_sum[65], sum[65];
+    char *table, *end;
+    long data;                  /* where the pieces' frames begin */
+    long largest_new, largest_old, largest_packed;
+    int open;                   /* the file that is being read, */
+    const char *name;           /* its name in the table, */
+    size_t length;
+} Delta;
+
+typedef struct Piece {
+    char kind;
+    long new, packed, offset, length, at;
+    const char *name;           /* (not ended by a 0) or null */
+    size_t name_length;
+} Piece;
+
+/* A number and the character after it; or false. */
+static bool take(char **text, char end, long *number)
+{
+    char *p = *text;
+    long n = 0;
+    while (isdigit((unsigned char)*p) && p - *text < 16) n = n * 10 + (*p++ - '0');
+    if (p == *text || *p != end) return false;
+    *text = p + 1;
+    *number = n;
+    return true;
+}
+
+static bool take_word(char **text, const char *word)
+{
+    size_t length = strlen(word);
+    if (strncmp(*text, word, length)) return false;
+    *text += length;
+    return true;
+}
+
+static bool take_sum(char **text, char sum[65])
+{
+    if (strspn(*text, "0123456789abcdef") != 64 || (*text)[64] != '\n') return false;
+    memcpy(sum, *text, 64);
+    sum[64] = 0;
+    *text += 65;
+    return true;
+}
+
+static bool read_at(int file, void *to, long size, long at)
+{
+    for (long done = 0; done < size;) {
+        ssize_t got = pread(file, (char *)to + done, (size_t)(size - done), at + done);
+        if (got < 0 && errno == EINTR && !told_to_stop) continue;
+        if (got <= 0) return false;
+        done += got;
+    }
+    return true;
+}
+
+static bool write_all(int file, const char *from, long size)
+{
+    while (size) {
+        ssize_t put_ = write(file, from, (size_t)size);
+        if (put_ < 0 && errno == EINTR && !told_to_stop) continue;
+        if (put_ <= 0) return false;
+        from += put_, size -= put_;
+    }
+    return true;
+}
+
+/* A path inside the folder, without anything in it that could lead elsewhere. */
+static bool is_inside(const char *name, size_t length)
+{
+    if (!length || length >= PATH_MAX) return false;
+    for (size_t i = 0; i < length; i++)
+        if ((unsigned char)name[i] < 32 || name[i] == 127) return false;
+    for (const char *part = name, *end = name + length; part <= end;) {
+        const char *slash = memchr(part, '/', (size_t)(end - part));
+        size_t size = (size_t)((slash ? slash : end) - part);
+        if (!size || (size == 1 && *part == '.') || (size == 2 && !memcmp(part, "..", 2))) return false;
+        if (!slash) break;
+        part = slash + 1;
+    }
+    return true;
+}
+
+/* A line of the table (the table ends with a 0). */
+static bool take_piece(const Delta *d, char **text, Piece *p)
+{
+    *p = (Piece){.kind = **text};
+    if ((p->kind != 'd' && p->kind != 'c' && p->kind != 'p') || (*text)[1] != ' ') return false;
+    *text += 2;
+    if (!take(text, ' ', &p->new) || p->new < 1 || p->new > NEW_BYTES) return false;
+    if (p->kind != 'c' && (!take(text, p->kind == 'd' ? '\n' : ' ', &p->packed) || p->packed < 1 || p->packed > (long)ZSTD_COMPRESSBOUND((size_t)p->new))) return false;
+    if (p->kind == 'd') return true;
+    if (!take(text, ' ', &p->offset)) return false;
+    p->length = p->new;
+    if (p->kind == 'p' && !take(text, ' ', &p->length)) return false;
+    if (p->length < 1 || p->length > OLD_BYTES || p->offset > d->old || p->length > d->old - p->offset) return false;
+    if (take_word(text, "-\n")) return true;
+    if (!take(text, ' ', &p->at)) return false;
+    p->name = *text;
+    p->name_length = strcspn(p->name, "\n");
+    *text += p->name_length;
+    return *(*text)++ == '\n' && is_inside(p->name, p->name_length);
+}
+
+/* The head and the table, and whether all the pieces are as they must be. The table is to be freed. */
+static bool read_delta(const Work *w, Delta *d, const Step *step)
+{
+    char head[1024], tag[2 * TAG + 32], *at = head;
+    long size, packed;
+    struct stat s;
+    if (fstat(d->file, &s)) return FAIL(w, "it can't be read: %s", strerror(errno));
+    d->size = s.st_size;
+    long length = d->size < (long)sizeof head - 1 ? d->size : (long)sizeof head - 1;
+    if (!read_at(d->file, head, length, 0)) return FAIL(w, "it can't be read");
+    head[length] = 0;
+    put(tag, sizeof tag, "from %s\nto %s\n", step->from, step->to);
+    if (!take_word(&at, "pogue-delta 1\n") || !take_word(&at, tag)) return FAIL(w, "it is for other releases");
+    if (!take_word(&at, "old ") || !take(&at, ' ', &d->old) || !take_sum(&at, d->old_sum) || !take_word(&at, "new ") || !take(&at, ' ', &d->new) || !take_sum(&at, d->sum) ||
+        !take_word(&at, "table ") || !take(&at, ' ', &size) || !take(&at, '\n', &packed) || !take_word(&at, "\n"))
+        return FAIL(w, "its head is wrong");
+    d->data = at - head;
+    if (d->new < 1 || d->new > CONTENTS || size < 1 || size > TABLE || packed < 1 || packed > d->size - d->data) return FAIL(w, "its sizes are wrong");
+
+    char *frame = malloc((size_t)packed);
+    d->table = malloc((size_t)size + 1);
+    bool good = frame && d->table && read_at(d->file, frame, packed, d->data) && ZSTD_findFrameCompressedSize(frame, (size_t)packed) == (size_t)packed &&
+        ZSTD_decompress(d->table, (size_t)size, frame, (size_t)packed) == (size_t)size;
+    free(frame);
+    if (!good) return FAIL(w, "its table can't be read");
+    d->end = d->table + size;
+    *d->end = 0;
+    d->data += packed;
+    long new = 0, data = d->size - d->data;
+    for (at = d->table; at < d->end;) {
+        Piece p;
+        if (!take_piece(d, &at, &p) || p.new > d->new - new || p.packed > data) return FAIL(w, "its table is wrong");
+        new += p.new, data -= p.packed;
+        if (p.new > d->largest_new) d->largest_new = p.new;
+        if (p.length > d->largest_old) d->largest_old = p.length;
+        if (p.packed > d->largest_packed) d->largest_packed = p.packed;
+    }
+    return (new == d->new && !data) || FAIL(w, "its table doesn't add up");
+}
+
+/* A file of the program's folder. No link is followed, whatever the folder has become. */
+static int open_inside(int folder, const char *name, size_t length)
+{
+    char path[PATH_MAX], *rest = path, *part;
+    memcpy(path, name, length);
+    path[length] = 0;
+    int in = folder, file = -1;
+    while ((part = strsep(&rest, "/"))) {
+        file = openat(in, part, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (rest ? O_DIRECTORY : O_NONBLOCK));
+        if (in != folder) close(in);
+        if (file < 0) return -1;
+        in = file;
+    }
+    struct stat s;
+    if (!fstat(file, &s) && S_ISREG(s.st_mode)) return file;
+    close(file);
+    return -1;
+}
+
+/* A piece's old bytes. */
+static bool read_old(Delta *d, const Piece *p, char *to)
+{
+    if (d->before >= 0) return read_at(d->before, to, p->length, p->offset);
+    if (!p->name) return false;
+    if (d->open < 0 || d->length != p->name_length || memcmp(d->name, p->name, d->length)) {
+        if (d->open >= 0) close(d->open);
+        d->open = open_inside(d->folder, p->name, p->name_length);
+        d->name = p->name;
+        d->length = p->name_length;
+    }
+    return d->open >= 0 && read_at(d->open, to, p->length, p->at);
+}
+
+/* The new one, written to `to`. */
+static bool make(const Work *w, Delta *d, int to)
+{
+    char *old = malloc((size_t)d->largest_old + 1), *packed = malloc((size_t)d->largest_packed + 1), *new = malloc((size_t)d->largest_new);
+    ZSTD_DCtx *zstd = ZSTD_createDCtx();
+    bool good = old && packed && new && zstd;
+    if (!good) say(w, "there isn't enough memory");
+    long data = d->data;
+    for (char *at = d->table; good && at < d->end;) {
+        Piece p;
+        good = !told_to_stop && take_piece(d, &at, &p);
+        if (good && p.length && !read_old(d, &p, old)) {
+            good = p.name ? FAIL(w, "%.*s isn't as it was in the release", p.name_length < 200 ? (int)p.name_length : 200, p.name) : FAIL(w, "it needs the archive of the release before");
+            break;
+        }
+        if (good && p.kind != 'c') {
+            good = read_at(d->file, packed, p.packed, data) && ZSTD_findFrameCompressedSize(packed, (size_t)p.packed) == (size_t)p.packed &&
+                (p.kind == 'd' || !ZSTD_isError(ZSTD_DCtx_refPrefix(zstd, old, (size_t)p.length))) &&
+                ZSTD_decompressDCtx(zstd, new, (size_t)p.new, packed, (size_t)p.packed) == (size_t)p.new;
+            if (!good) say(w, "a piece of it is damaged, or a file here isn't as it was in the release");
+        }
+        data += p.packed;
+        if (good && !write_all(to, p.kind == 'c' ? old : new, p.new)) good = FAIL(w, "what it makes can't be written: %s", strerror(errno));
+    }
+    ZSTD_freeDCtx(zstd);
+    free(old), free(packed), free(new);
+    return good;
+}
+
+/* One step: `archive` is made with the file `delta`, from `before` if there is one, or from the program's folder. */
+static bool apply(const Work *w, const Step *step, const char *delta, const char *before, const char *archive, char sum[65], long *size)
+{
+    Delta d = {.before = -1, .folder = -1, .open = -1};
+    d.file = open(delta, O_RDONLY | O_CLOEXEC);
+    int to = open(archive, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    bool good = d.file >= 0 && to >= 0 && (before ? (d.before = open(before, O_RDONLY | O_CLOEXEC)) : (d.folder = open(w->folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC))) >= 0;
+    if (!good) say(w, "a file can't be opened: %s", strerror(errno));
+    good = good && read_delta(w, &d, step);
+    if (good && before && (d.old != *size || strcmp(d.old_sum, sum))) good = FAIL(w, "it isn't for what the one before makes");
+    good = good && make(w, &d, to);
+    free(d.table);
+    if (d.file >= 0) close(d.file);
+    if (d.before >= 0) close(d.before);
+    if (d.folder >= 0) close(d.folder);
+    if (d.open >= 0) close(d.open);
+    if (to >= 0 && close(to) && good) good = FAIL(w, "what it makes can't be written: %s", strerror(errno));
+    if (good && !has_sum(archive, d.sum)) good = FAIL(w, "a file here isn't as it was in the release, or it is damaged");
+    memcpy(sum, d.sum, 65);
+    *size = d.new;
+    return good;
+}
+
+/* The release's delta in its list of checksums: the one from `own`, or else from the newest one before it. */
+static bool find_step(const char *list, const char *stem, const char *own, Step *step)
+{
+    char line[1024], name[512], sum[65];
+    size_t length = strlen(stem);
+    FILE *f = fopen(list, "re");
+    step->from[0] = 0;
+    while (f && fgets(line, sizeof line, f)) {
+        if (sscanf(line, "%64[0-9a-f] %511[^\r\n]", sum, name) != 2 || strlen(sum) != 64) continue;
+        char *from = name + strspn(name, " *"), *end;
+        if (strncmp(from, stem, length) || strncmp(from += length, ".from-", 6) || !ends_with(from += 6, ".delta")) continue;
+        end = from + strlen(from) - strlen(".delta");
+        *end = 0;
+        if (!is_tag(from) || number(from) >= number(step->to) || number(from) < number(own)) continue;
+        if (step->from[0] && (!strcmp(step->from, own) || (strcmp(from, own) && number(from) <= number(step->from)))) continue;
+        put(step->from, TAG, "%s", from);
+        memcpy(step->sum, sum, 65);
+    }
+    if (f) fclose(f);
+    return step->from[0];
+}
+
+/* The checksum of what is in the .xz with this one, by the list's line "#contents SUM SUM". False if there is none, or two that differ. */
+static bool contents(const char *list, const char sum[65], char inside[65])
+{
+    char line[1024];
+    bool begins = true, same = true;
+    FILE *f = fopen(list, "re");
+    inside[0] = 0;
+    while (f && same && fgets(line, sizeof line, f)) {
+        size_t length = strcspn(line, "\n");
+        bool whole = begins;
+        begins = line[length];
+        line[length] = 0;
+        if (!whole || length != 139 || strncmp(line, "#contents ", 10) || strncmp(line + 10, sum, 64) || line[74] != ' ' || strspn(line + 75, "0123456789abcdef") != 64) continue;
+        same = !inside[0] || !strcmp(inside, line + 75);
+        memcpy(inside, line + 75, 65);
+    }
+    if (f) fclose(f);
+    return same && inside[0];
+}
+
+/* The steps from the release that is here to the newest, the last one first: how many, or 0. In `sum` is the checksum of the newest
+ * one's archive, and then of that unpacked by xz. */
+static int find_steps(const Work *w, const PogueUpdate *u, const char *tag, const char *file, char sum[65], Step *steps)
+{
+    char url[URL], list[PATH_MAX], stem[256], same[65];
+    if (!is_tag(u->version) || !put(list, sizeof list, "%s/sums", w->beside)) return 0;
+    put(stem, sizeof stem, "%s-" ARCH, u->name);
+    for (int i = 0; i < STEPS; i++) {
+        put(steps[i].to, TAG, "%s", i ? steps[i - 1].from : tag);
+        put(url, sizeof url, OWNER "%s/releases/download/%s/" SUMS, u->name, steps[i].to);
+        /* (the newest one's is there, unless this runner's checksums have another name) */
+        if ((i || (u->sums && strcmp(u->sums, SUMS))) && !fetch(w, url, list, 65536, false, NULL, NULL)) return 0;
+        if (!i && (!checksum(list, file, same) || strcmp(same, sum) || !contents(list, same, sum))) return 0;
+        if (!find_step(list, stem, u->version, &steps[i])) return 0;
+        if (!strcmp(steps[i].from, u->version)) return i + 1;
+    }
+    return 0;
+}
+
+/* The new release, made of the one that is here and what changed since, in `new`: far less to download. False if that can't be done,
+ * for whatever reason: then nothing of it is left, and all of the release is to be downloaded. */
+static bool get_changes(const Work *loud, const PogueUpdate *u, const char *tag, const char *file, const char *sum)
+{
+    char why[WHY] = "", url[URL], delta[PATH_MAX], archive[PATH_MAX], before[PATH_MAX], new[PATH_MAX], last[65], made[65];
+    Work quiet = *loud, *w = &quiet;
+    Step steps[STEPS];
+    long full, all = 0, size = 0;
+    quiet.quiet = why;
+    if (!put(delta, sizeof delta, "%s/delta", w->beside) || !put(archive, sizeof archive, "%s/archive", w->beside) || !put(before, sizeof before, "%s/before", w->beside) ||
+        !put(new, sizeof new, "%s/new", w->beside)) return false;
+    memcpy(last, sum, 65);
+    quiet.before = milliseconds() + PATIENCE * 1000;
+    int count = find_steps(w, u, tag, file, last, steps);
+    if (!count) {
+        if (is_late(w) && !told_to_stop) say(loud, "GitHub doesn't say what changed since %s, so all of %s is downloaded", u->version, tag);
+        return false;
+    }
+    put(url, sizeof url, OWNER "%s/releases/download/%s/%s", u->name, tag, file);
+    bool good = fetch(w, url, NULL, 0, false, NULL, &full);
+    for (int i = 0; good && i < count; i++) {
+        put(url, sizeof url, OWNER "%s/releases/download/%s/%s-" ARCH ".from-%s.delta", u->name, steps[i].to, u->name, steps[i].from);
+        good = fetch(w, url, NULL, 0, false, NULL, &steps[i].size) && steps[i].size < LARGEST;
+        all += steps[i].size;
+        if (good && all > full / 2) return false;
+    }
+    quiet.before = 0;
+    if (good) say(loud, "downloading what changed from %s to %s", u->version, tag);
+    for (int i = count - 1; good && i >= 0; i--) {
+        put(url, sizeof url, OWNER "%s/releases/download/%s/%s-" ARCH ".from-%s.delta", u->name, steps[i].to, u->name, steps[i].from);
+        good = fetch(w, url, delta, steps[i].size, isatty(2), NULL, NULL) && (has_sum(delta, steps[i].sum) || FAIL(w, "the download is damaged")) &&
+            (i == count - 1 || !rename(archive, before)) && apply(w, &steps[i], delta, i == count - 1 ? NULL : before, archive, made, &size);
+        unlink(delta), unlink(before);
+    }
+    if (good && strcmp(made, last)) good = FAIL(w, "it doesn't make %s", tag);
+    if (good) good = unpack(w, archive, new, tag, false);
+    if (good) return true;
+    unlink(archive);
+    delete_all(new);
+    if (!told_to_stop) say(loud, "what changed since %s can't be used, so all of %s is downloaded (%s)", u->version, tag, why);
+    return false;
+}
+
 /* ---- the update */
 
 /* .FOLDER.update, empty but for the lock, which only one has. */
@@ -450,8 +910,9 @@ static bool begin(Work *w)
         }
         /* (the one before may have deleted it just now) */
         if (!fstat(w->lock, &locked) && !stat(path, &s) && s.st_dev == locked.st_dev && s.st_ino == locked.st_ino) {
-            put(path, sizeof path, "%s/archive", w->beside);
-            unlink(path);
+            static const char *const files[] = {"sums", "delta", "archive", "before"};
+            for (size_t f = 0; f < sizeof files / sizeof *files; f++)
+                if (put(path, sizeof path, "%s/%s", w->beside, files[f])) unlink(path);
             put(path, sizeof path, "%s/new", w->beside);
             return delete_all(path) || FAIL(w, "%s can't be deleted: delete it yourself", path);
         }
@@ -463,27 +924,21 @@ static bool begin(Work *w)
 /* The release in `new`, checked, and seen to run here. Where it is goes into `top`. */
 static bool get(const Work *w, const PogueUpdate *u, const char *program, const char *tag, char *top)
 {
-    char url[URL], file[256], archive[PATH_MAX], new[PATH_MAX], sum[65], said[256];
-    const char *sums = u->sums ? u->sums : "SHA256SUMS";
-    if (!put(archive, sizeof archive, "%s/archive", w->beside) || !put(new, sizeof new, "%s/new", w->beside)) return false;
+    char url[URL], file[256], sums[PATH_MAX], archive[PATH_MAX], new[PATH_MAX], sum[65], said[256];
+    if (!put(sums, sizeof sums, "%s/sums", w->beside) || !put(archive, sizeof archive, "%s/archive", w->beside) || !put(new, sizeof new, "%s/new", w->beside)) return false;
     put(file, sizeof file, "%s-" ARCH ".tar.xz", u->name);
-    put(url, sizeof url, OWNER "%s/releases/download/%s/%s", u->name, tag, sums);
-    if (!fetch(w, url, archive, 65536, false, NULL)) return false;
-    if (!checksum(archive, file, sum)) return FAIL(w, "%s has no %s to download", tag, file);
-    unlink(archive);
+    put(url, sizeof url, OWNER "%s/releases/download/%s/%s", u->name, tag, u->sums ? u->sums : SUMS);
+    if (!fetch(w, url, sums, 65536, false, NULL, NULL)) return false;
+    if (!checksum(sums, file, sum)) return FAIL(w, "%s has no %s to download", tag, file);
 
-    say(w, "downloading %s", tag);
-    put(url, sizeof url, OWNER "%s/releases/download/%s/%s", u->name, tag, file);
-    if (!fetch(w, url, archive, LARGEST, isatty(2), NULL)) return false;
-    if (RUN(WITH(.in = archive, .said = said, .size = sizeof said), "sha256sum") || strncmp(said, sum, 64) || said[64] != ' ')
-        return told_to_stop ? false : FAIL(w, "the download is damaged, so nothing was changed: try again later");
-
-    if (mkdir(new, 0755)) return FAIL(w, "%s can't be made: %s", new, strerror(errno));
-    /* (tar itself keeps to the folder: paths and links that lead out are an error, or are made to stay inside.
-     * --force-local: a colon in a path is no other computer) */
-    if (RUN(WITH(.largest = 4 * (rlim_t)LARGEST), "tar", "--force-local", "--no-same-owner", "-C", new, "-xJf", archive))
-        return told_to_stop ? false : FAIL(w, "%s can't be unpacked in %s, so nothing was changed: is the disk full?", tag, w->parent);
-    unlink(archive);
+    if (!get_changes(w, u, tag, file, sum)) {
+        if (told_to_stop) return false;
+        say(w, "downloading %s", tag);
+        put(url, sizeof url, OWNER "%s/releases/download/%s/%s", u->name, tag, file);
+        if (!fetch(w, url, archive, LARGEST, isatty(2), NULL, NULL)) return false;
+        if (!has_sum(archive, sum)) return told_to_stop ? false : FAIL(w, "the download is damaged, so nothing was changed: try again later");
+        if (!unpack(w, archive, new, tag, true)) return false;
+    }
 
     /* The program is at the top, or in the one folder there. */
     char path[PATH_MAX];
@@ -585,7 +1040,8 @@ int pogue_update(const PogueUpdate *u)
     sigaction(SIGINT, &on, NULL), sigaction(SIGTERM, &on, NULL), sigaction(SIGHUP, &on, NULL);
     char latest[URL];
     put(latest, sizeof latest, OWNER "%s/releases/latest", u->name);
-    bool good = fetch(&w, latest, "/dev/null", 1 << 20, false, tag);
+    say(&w, "looking for the newest release");
+    bool good = fetch(&w, latest, "/dev/null", 1 << 20, false, tag, NULL);
     if (good && number(tag) <= number(u->version)) return say(&w, "%s is up to date (%s)", own, u->version), 0;
     if (good && !geteuid() && !stat(w.folder, &s) && s.st_uid) good = FAIL(&w, "%s isn't root's: update it without sudo", w.folder);
     if (good && (access(w.folder, W_OK) || access(w.parent, W_OK)))
