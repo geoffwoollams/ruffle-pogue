@@ -34,6 +34,7 @@ entry() { echo "$1 $tag $(sha256sum "$out/$2" | cut -d' ' -f1) 0 https://github.
     entry runtime ruffle-pogue-x86_64.tar.xz
     [ -z "$arm64" ] || entry runtime/arm64 ruffle-pogue-aarch64.tar.xz
 } > "$work/list"
+# the deltas from the release before, and SHA256SUMS
+upstream/pogue-overlay/update/release_deltas.py ruffle-pogue "$tag" "$out" ruffle-pogue-x86_64.tar.xz ${arm64:+ruffle-pogue-aarch64.tar.xz}
 cp "$work/list" downloads_ruffle.txt
-(cd "$out" && sha256sum -- *.tar.xz > SHA256SUMS && sha256sum -c --quiet SHA256SUMS)
 ls -l "$out"
