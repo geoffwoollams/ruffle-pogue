@@ -11,6 +11,9 @@ tag=$1 out=dist/$1
 upstream/pogue-overlay/update/release_deltas.py --check || exit 1
 scripts/prepare.sh
 scripts/build.sh $([ -n "$arm64" ] || echo --x86_64)
+# for resolving crash reports later
+scripts/keep-unstripped.sh "$tag" build/target/x86_64-unknown-linux-gnu/release/ruffle-pogue=ruffle-pogue=dist/ruffle-pogue \
+    ${arm64:+build/target/aarch64-unknown-linux-gnu/release/ruffle-pogue=aarch64/ruffle-pogue=dist/aarch64/ruffle-pogue}
 scripts/build.sh --escape $([ -n "$arm64" ] || echo --x86_64)
 tests/run.sh
 [ -z "$arm64" ] || tests/aarch64.sh
