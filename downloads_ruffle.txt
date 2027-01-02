@@ -12,4 +12,5 @@
 #
 # ---- entries
 
-runtime ruffle-pogue2 4257f71ea4eeed51d7141579972b42be06dd78b5a560baf2a279dc6cbb9c0912 0 https://github.com/geoffwoollams/ruffle-pogue/releases/download/ruffle-pogue2/ruffle-pogue-x86_64.tar.xz
+runtime ruffle-pogue3 1e27cf55f383bb6022d1b283b7fde2268d6da6b4e5696f5da4ee7e4ee36a187c 0 https://github.com/geoffwoollams/ruffle-pogue/releases/download/ruffle-pogue3/ruffle-pogue-x86_64.tar.xz
+#contents 1e27cf55f383bb6022d1b283b7fde2268d6da6b4e5696f5da4ee7e4ee36a187c 77648e3d4f26a2df5fd02b8cc71b917533f16b90811098eb453e7137727010bf
