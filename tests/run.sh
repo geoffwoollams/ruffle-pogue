@@ -447,6 +447,12 @@ for log in "$work"/{?,1?}.log; do
     [ "$(tail -1 "${log%.log}.count")" = end ] || bad "$(basename "$log") has no end"
 done
 [ "$before" = "$(cd "$movies" && find . | sort | xargs -d '\n' stat -c '%n %s %Y' | sha256sum)" ] && ok || bad "the games' folder was changed"
+count=$work/icon.count
+# The picture of the window and what the desktop knows it by
+mkdir -p "$work/icon"
+env -u VK_DRIVER_FILES HOME="$work/icon" XDG_CONFIG_HOME="$work/icon" XDG_CACHE_HOME="$work/icon/cache" SDL_AUDIO_DRIVER=dummy RUFFLE_POGUE_DATA="$work/icon/data" \
+    timeout -k 5 $((400 * ${slower:-1})) tests/hidden-desktop.sh x11 python3 -I tests/icon.py "$program" launch "$game" --windowed
+case $? in 0) ok ;; 77) echo "(not tried: the window's picture or what the desktop knows it by, which needs an X server with xprop and xwininfo)" ;; *) bad "the window's picture or what the desktop knows it by" ;; esac
 passed=$(cat "$work"/*.count | grep -cx ok) failed=$(cat "$work"/*.count | grep -cx bad)
 echo "$passed passed, $failed failed"
 [ $failed = 0 ]

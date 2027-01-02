@@ -3,7 +3,7 @@
 
 use sdl3_sys::everything::*;
 use std::collections::BTreeSet;
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -1077,6 +1077,14 @@ pub fn checked_id(game: &serde_json::Value) -> Option<String> {
     (digits.len() == 16 && digits.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_owned())
 }
 
+/// What the desktop knows the window by: POGUE_OVERLAY_APP_ID, the name of the game's own desktop entry, else "pogue-game".
+/// Not Pogue's own, as its entry's picture would then stand for every game
+fn app_id() -> CString {
+    let given = std::env::var("POGUE_OVERLAY_APP_ID").unwrap_or_default();
+    let fits = (1..=200).contains(&given.len()) && given.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b));
+    c(if fits { &given } else { "pogue-game" })
+}
+
 pub fn play(launch: Launch) -> Result<(), Problem> {
     let started = Instant::now();
     let look = Look::begin(&launch.path)?;
@@ -1085,7 +1093,7 @@ pub fn play(launch: Launch) -> Result<(), Problem> {
     let began = unsafe {
         SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, c"1".as_ptr());
         SDL_SetHint(SDL_HINT_RENDER_DRIVER, c"opengl,vulkan,opengles2,software".as_ptr());
-        SDL_SetAppMetadata(c(&launch.title).as_ptr(), null(), c"pogue".as_ptr());
+        SDL_SetAppMetadata(c(&launch.title).as_ptr(), null(), app_id().as_ptr());
         launch.input.prepare();
         if SDL_Init(SDL_INIT_VIDEO) { Ok(()) } else { Err(no_window(&sdl_error())) }
     };
@@ -1117,7 +1125,7 @@ pub fn play(launch: Launch) -> Result<(), Problem> {
     let mut name = if launch.title.is_empty() { movie::name(&path) } else { launch.title.clone() };
     began?;
     unsafe {
-        SDL_SetAppMetadata(c(&name).as_ptr(), null(), c"pogue".as_ptr());
+        SDL_SetAppMetadata(c(&name).as_ptr(), null(), app_id().as_ptr());
         limit_libdecor();
         WAKE.store(SDL_RegisterEvents(1), SeqCst);
 
